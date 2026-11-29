@@ -48,8 +48,8 @@ impl GenesisEmulator {
         let mut z80_bus = self.bus.create_z80_bus();
         let (processed, irq_cycles) = self.z80.check_interrupts(&mut z80_bus, z80_irq, false);
         let mut total_cycles = 0u32;
+        // A take leaves the line as it is, low for the rest of its line.
         if processed {
-            self.z80_irq_pending = false;
             total_cycles += irq_cycles;
         }
 
@@ -467,7 +467,7 @@ impl GenesisEmulator {
         } else {
             0
         };
-        let mut irq = run.z80_irq;
+        let irq = run.z80_irq;
         let mut clock = run.z80_clock;
         let mut ym = run.ym_clock;
         let mut executed = run.z80_executed;
@@ -484,8 +484,11 @@ impl GenesisEmulator {
                     record_z80_trace(&mut self.debugger, &self.z80, scanline, raw_bytes);
                 }
                 let (processed, irq_cycles) = self.z80.check_interrupts(&mut z80_bus, irq, false);
+                // A take leaves the line low for the rest of its line: a
+                // handler that returns within it is entered again (Charles
+                // MacDonald: a short handler "would be triggered multiple
+                // times").
                 if processed {
-                    irq = false;
                     executed += irq_cycles;
                     clock.ran(irq_cycles);
                     ym_clocked += Self::ym_follows_z80(&mut ym, &clock, &mut z80_bus);

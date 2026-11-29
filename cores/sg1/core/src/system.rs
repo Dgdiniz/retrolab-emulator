@@ -154,11 +154,11 @@ pub struct GenesisEmulator {
     /// Used to tick the VDP FIFO drain at the start of the next step.
     last_step_cycles: u32,
 
-    /// Z80 maskable interrupt pending flag.
-    /// Set true when VBLANK occurs (same signal as 68K level 6 IRQ).
-    /// The Z80 checks this via check_interrupts() before each step.
-    /// Cleared when the Z80 takes the interrupt or when VBLANK ends; a VDP
-    /// status read does not clear it.
+    /// The Z80's interrupt line: raised with the vertical blank's flag at
+    /// the start of its first line (the signal of the 68000's level 6
+    /// request), and dropped at the next line's start whether the Z80 took
+    /// it or not; a VDP status read does not clear it. The Z80 checks it
+    /// via check_interrupts() before each step.
     z80_irq_pending: bool,
 
     /// The Z80's and the YM2612's counters an earlier step of a host's kept

@@ -160,8 +160,15 @@ impl GenesisEmulator {
         // Exact per-line 68K budget; carries the 4/7-cycle remainder.
         let budget = self.next_scanline_cycles();
 
+        // The Z80's interrupt line is low for the one line it is raised on
+        // (Charles MacDonald: "asserted every frame for exactly one
+        // scanline"): the next line's start drops it, taken or not, so a
+        // Z80 whose interrupts are off through that line misses it.
+        self.z80_irq_pending = false;
+
         // The vertical interrupt (level 6), and the Z80's interrupt on the
-        // same /INT line.
+        // same /INT line, raised with the vertical blank's flag (Nemesis:
+        // "the same time as the F flag is set").
         let vblank = self.bus.vdp().should_trigger_vint();
         if vblank {
             let vint_enabled = (self.bus.vdp().registers()[1] & 0x20) != 0;
@@ -170,11 +177,6 @@ impl GenesisEmulator {
             }
             self.z80_irq_pending = true;
             self.bus.vdp_mut().ack_vint();
-        }
-
-        // The Z80's line falls outside vertical blanking (level-triggered).
-        if !self.bus.vdp().in_vblank() {
-            self.z80_irq_pending = false;
         }
 
         // The horizontal interrupt (level 4).
