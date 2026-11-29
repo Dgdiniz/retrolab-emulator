@@ -13,22 +13,27 @@
 //
 // Hardware-accurate implementation using rate tables from YM2612 die analysis.
 
-/// Envelope rate shift table
-/// For each effective rate (0-63), determines how frequently the envelope updates.
-/// The envelope updates when (counter >> shift) changes, i.e., every 2^shift clocks.
+/// How often each effective rate (0-63) may step the envelope: at the
+/// counts of the envelope clock whose lowest `shift` bits are clear, every
+/// 2^shift clocks. A rate below 48, 4p + q, may step every 2^(11 - p)
+/// clocks: the chip steps it one unit where the count's lowest set bit sits
+/// at 11 - p, and where it sits at 12 - p or 13 - p as the rate's two low
+/// bits say, 4 + q units every 2^(14 - p) clocks (Nuked-OPN2's reading of
+/// the die, and ymfm's `clock_envelope`). From 48 up a rate may step on
+/// every clock.
 static EG_RATE_SHIFT: [u8; 64] = [
-    12, 12, 12, 12, // 0-3: essentially no update
-    11, 11, 11, 11, // 4-7
-    10, 10, 10, 10, // 8-11
-    9, 9, 9, 9, // 12-15
-    8, 8, 8, 8, // 16-19
-    7, 7, 7, 7, // 20-23
-    6, 6, 6, 6, // 24-27
-    5, 5, 5, 5, // 28-31
-    4, 4, 4, 4, // 32-35
-    3, 3, 3, 3, // 36-39
-    2, 2, 2, 2, // 40-43
-    1, 1, 1, 1, // 44-47
+    11, 11, 11, 11, // 0-3
+    10, 10, 10, 10, // 4-7
+    9, 9, 9, 9, // 8-11
+    8, 8, 8, 8, // 12-15
+    7, 7, 7, 7, // 16-19
+    6, 6, 6, 6, // 20-23
+    5, 5, 5, 5, // 24-27
+    4, 4, 4, 4, // 28-31
+    3, 3, 3, 3, // 32-35
+    2, 2, 2, 2, // 36-39
+    1, 1, 1, 1, // 40-43
+    0, 0, 0, 0, // 44-47
     0, 0, 0, 0, // 48-51
     0, 0, 0, 0, // 52-55
     0, 0, 0, 0, // 56-59
@@ -44,10 +49,10 @@ static EG_RATE_SHIFT: [u8; 64] = [
 /// `attenuation_increment`), Copyright (c) 2021 Aaron Giles, BSD 3-Clause;
 /// the notice is at the end of `LICENSE`.
 const EG_INC_PATTERNS: [u32; 19] = [
-    0x0000_0000, // row 0: rates 0-3 (no update)
-    0x1010_1010, // row 1: x mod 4 == 0
+    0x0000_0000, // row 0: rates 0 and 1 (no step)
+    0x1010_1010, // row 1: rates 2-5, and x mod 4 == 0
     0x1011_1010, // row 2: x mod 4 == 1
-    0x1110_1110, // row 3: x mod 4 == 2
+    0x1110_1110, // row 3: rates 6 and 7, and x mod 4 == 2
     0x1111_1110, // row 4: x mod 4 == 3
     0x1111_1111, // row 5: rates 48+ base
     0x2111_2111, // row 6
@@ -83,12 +88,16 @@ const fn unpack_eg_inc() -> [[u8; 8]; 19] {
     table
 }
 
-/// Maps effective rate to EG_INC row index
+/// Maps an effective rate to its [`EG_INC`] row. Rates 0 and 1 never step.
+/// The envelope clock's count has twelve bits, so below rate 8 the steps a
+/// rate's low bits add where the count's lowest set bit sits at 12 or 13
+/// never come: rates 2 to 5 step as the first pattern does, 6 and 7 as the
+/// third (ymfm's table).
 static EG_RATE_SELECT: [u8; 64] = [
     //  0   1   2   3
-    0, 0, 0, 0, // rates 0-3:  no update
+    0, 0, 1, 1, // rates 0-3: 0 and 1 never step
     //  4   5   6   7
-    1, 2, 3, 4, // rates 4-7
+    1, 1, 3, 3, // rates 4-7
     1, 2, 3, 4, // rates 8-11
     1, 2, 3, 4, // rates 12-15
     1, 2, 3, 4, // rates 16-19
@@ -696,6 +705,72 @@ mod tests {
         assert_eq!(EG_INC[0], [0; 8]);
         assert_eq!(EG_INC[2], [0, 1, 0, 1, 1, 1, 0, 1]);
         assert_eq!(EG_INC[16], [4, 8, 8, 8, 4, 8, 8, 8]);
+    }
+
+    /// The chip's step for a rate below 48, 4p + q, at a count of its
+    /// twelve-bit envelope clock: one unit where the count's lowest set bit
+    /// sits at 11 - p, one where it sits at 12 - p when bit 1 of q is set
+    /// and at 13 - p when bit 0 is, none elsewhere; rates 0 and 1 never
+    /// step.
+    fn chip_step(rate: u8, count: u32) -> u8 {
+        if rate < 2 || count == 0 {
+            return 0;
+        }
+        let (p, q) = (u32::from(rate >> 2), rate & 3);
+        match count.trailing_zeros() + p {
+            11 => 1,
+            12 => (q >> 1) & 1,
+            13 => q & 1,
+            _ => 0,
+        }
+    }
+
+    /// Every rate below 48 steps where the chip's rule steps it, at every
+    /// count of the envelope clock.
+    #[test]
+    fn a_rate_below_48_steps_on_the_chip_s_schedule() {
+        let mut eg = EnvelopeGenerator::new();
+        for rate in 0..48 {
+            for count in 1..4096 {
+                eg.counter = count;
+                let step = match eg.should_update(rate) {
+                    true => eg.get_increment(rate),
+                    false => 0,
+                };
+                assert_eq!(
+                    step,
+                    chip_step(rate, count),
+                    "rate {rate}, count {count:#05x}"
+                );
+            }
+        }
+    }
+
+    /// A decay and a release take the chip's time: from rate 8 on, a rate
+    /// below 48, 4p + q, moves the level 4 + q units every 2^(14 - p)
+    /// envelope clocks. A decay at D1R 10 with no key scaling (rate 20)
+    /// falls 64 units, 6 dB, in 8,192 clocks, 0.46 s on the console's clock
+    /// (an envelope clock every 432 input clocks); a release at RR 7 (rate
+    /// 30) 96 units, 9 dB, in 2,048.
+    #[test]
+    fn a_decay_and_a_release_take_the_chip_s_time() {
+        let mut eg = EnvelopeGenerator::new();
+        eg.attack_rate = 31;
+        eg.decay_rate = 10;
+        eg.sustain_level = 15;
+        eg.release_rate = 7;
+        eg.key_on();
+        eg.clock();
+        assert_eq!((eg.state, eg.level), (EnvelopeState::Decay, 0));
+        for _ in 0..8192 {
+            eg.clock();
+        }
+        assert_eq!(eg.level, 64);
+        eg.key_off();
+        for _ in 0..2048 {
+            eg.clock();
+        }
+        assert_eq!(eg.level, 64 + 96);
     }
 
     #[test]
