@@ -88,6 +88,10 @@ fn test_ch3_normal_mode_shared_frequency() {
     }
 }
 
+/// In the special mode each of channel 3's slots plays at its own
+/// frequency: $A8/$AC set slot 3 (operator 1 in this core's order), $A9/$AD
+/// slot 1 (operator 0), $AA/$AE slot 2 (operator 2), and slot 4 (operator 3)
+/// takes the channel's own $A2/$A6.
 #[test]
 fn test_ch3_special_mode_independent_frequencies() {
     let mut ym = Ym2612::new(7_670_454, 44100);
@@ -95,26 +99,75 @@ fn test_ch3_special_mode_independent_frequencies() {
     // Enable CH3 special mode
     ym.write_register(0, 0x27, 0x40);
 
-    // Set independent frequencies for each operator
-    // OP0
-    ym.write_register(0, 0xA8, 0x11);
-    ym.write_register(0, 0xAC, (2 << 3) | 0x02); // F-num=0x211, Block=2
+    // Each register pair the block and high bits first, as a program
+    // writes them
+    ym.write_register(0, 0xAC, (2 << 3) | 0x02);
+    ym.write_register(0, 0xA8, 0x11); // F-num=0x211, Block=2
+    ym.write_register(0, 0xAD, (3 << 3) | 0x03);
+    ym.write_register(0, 0xA9, 0x22); // F-num=0x322, Block=3
+    ym.write_register(0, 0xAE, (4 << 3) | 0x04);
+    ym.write_register(0, 0xAA, 0x33); // F-num=0x433, Block=4
+    ym.write_register(0, 0xA6, (5 << 3) | 0x05);
+    ym.write_register(0, 0xA2, 0x44); // F-num=0x544, Block=5
 
-    // OP1
-    ym.write_register(0, 0xA9, 0x22);
-    ym.write_register(0, 0xAD, (3 << 3) | 0x03); // F-num=0x322, Block=3
+    let operator = |i: usize| {
+        let op = ym.channel(2).unwrap().operator(i);
+        (op.freq_number, op.block)
+    };
+    assert_eq!(operator(1), (0x211, 2), "$A8/$AC: slot 3");
+    assert_eq!(operator(0), (0x322, 3), "$A9/$AD: slot 1");
+    assert_eq!(operator(2), (0x433, 4), "$AA/$AE: slot 2");
+    assert_eq!(operator(3), (0x544, 5), "$A2/$A6: slot 4");
+}
 
-    // OP2
-    ym.write_register(0, 0xAA, 0x33);
-    ym.write_register(0, 0xAE, (4 << 3) | 0x04); // F-num=0x433, Block=4
-
-    // OP3 (uses normal registers 0xA2/0xA6, channel index 2)
-    ym.write_register(0, 0xA2, 0x44);
-    ym.write_register(0, 0xA6, (5 << 3) | 0x05); // F-num=0x544, Block=5
-
-    // Verify OP3 was updated (CH3 special mode only affects OP0-2, OP3 uses normal regs)
-    assert_eq!(ym.channel(2).unwrap().operator(3).freq_number, 0x544);
-    assert_eq!(ym.channel(2).unwrap().operator(3).block, 5);
+/// Channel 3's own frequencies run while either bit of `$27`'s top two is
+/// set, the CSM mode's 10 included; part 1's `$A8-$AE` set nothing; and as
+/// the mode stops, operators 0 to 2 take the channel's frequency again.
+#[test]
+fn test_ch3_mode_bits_and_parts() {
+    let operator = |ym: &Ym2612, i: usize| {
+        let op = ym.channel(2).unwrap().operator(i);
+        (op.freq_number, op.block)
+    };
+    for mode in [0x40u8, 0x80, 0xC0] {
+        let mut ym = Ym2612::new(7_670_454, 44100);
+        // The channel's frequency: F-number 0x544, block 5
+        ym.write_register(0, 0xA6, (5 << 3) | 0x05);
+        ym.write_register(0, 0xA2, 0x44);
+        ym.write_register(0, 0x27, mode);
+        // Slot 1's own (operator 0) and slot 2's (operator 2)
+        ym.write_register(0, 0xAD, (3 << 3) | 0x03);
+        ym.write_register(0, 0xA9, 0x22);
+        ym.write_register(0, 0xAE, (4 << 3) | 0x04);
+        ym.write_register(0, 0xAA, 0x33);
+        // Part 1's $AA/$AE set nothing
+        ym.write_register(1, 0xAE, (6 << 3) | 0x06);
+        ym.write_register(1, 0xAA, 0x66);
+        assert_eq!(
+            operator(&ym, 0),
+            (0x322, 3),
+            "mode {mode:#04X}: slot 1's own"
+        );
+        assert_eq!(
+            operator(&ym, 2),
+            (0x433, 4),
+            "mode {mode:#04X}: slot 2's own"
+        );
+        assert_eq!(
+            operator(&ym, 3),
+            (0x544, 5),
+            "mode {mode:#04X}: slot 4, the channel's"
+        );
+        // The mode stops: operators 0 to 2 take the channel's frequency
+        ym.write_register(0, 0x27, 0x00);
+        for i in 0..4 {
+            assert_eq!(
+                operator(&ym, i),
+                (0x544, 5),
+                "mode {mode:#04X} stopped: operator {i}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -238,8 +291,8 @@ fn test_ch3_reset_clears_special_mode() {
     // Reset
     ym.reset();
 
-    // CH3 mode should be reset to 0 (normal)
-    // Frequencies should be reset to 0
+    // CH3 mode should be reset to 0 (normal), its operators back at the
+    // channel's frequency, here 0 (never written)
     for op in 0..4 {
         assert_eq!(ym.channel(2).unwrap().operator(op).freq_number, 0);
         assert_eq!(ym.channel(2).unwrap().operator(op).block, 0);

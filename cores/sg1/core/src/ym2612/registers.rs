@@ -9,10 +9,13 @@ use super::{StereoFlags, Ym2612};
 /// Key-on bits 4 to 7 of register 0x28 name the slots in this order.
 pub(super) const SLOT_OPERATORS: [usize; 4] = [0, 2, 1, 3];
 
-/// Channel 3's own frequency registers (0xA8 to 0xAA, and 0xAC to 0xAE for
-/// the block and high bits) and the operator each sets, in this core's
-/// order: slots 3, 1 and 2.
-const CH3_FREQUENCY_OPERATORS: [usize; 3] = [2, 0, 1];
+/// Channel 3's own frequency registers in its special mode (0xA8 to 0xAA,
+/// and 0xAC to 0xAE for the block and the high bits; part 0's alone) and
+/// the operator each sets, in this core's order: $A8/$AC slot 3 (operator
+/// 1), $A9/$AD slot 1 (operator 0), $AA/$AE slot 2 (operator 2). Slot 4
+/// takes the channel's own $A2/$A6 (Nuked-OPN2's reading of the die and
+/// ymfm agree).
+const CH3_FREQUENCY_OPERATORS: [usize; 3] = [1, 0, 2];
 
 impl Ym2612 {
     /// Write to a YM2612 register
@@ -48,13 +51,18 @@ impl Ym2612 {
             }
 
             0x27 => {
-                // CH3 mode and timer control
-                // Bits 7-6: CH3 mode (0x00=normal, 0x40=CH3 special, 0x80=CSM, 0xC0=CSM+CH3)
-                // Bits 5-0: Timer control
-                self.ch3_mode = value & 0xC0; // Extract bits 7-6
-                                              // Update channel 2's special mode flag for per-operator LFO PM
-                self.channels[2].ch3_special = (self.ch3_mode & 0x40) != 0;
+                // Bits 7-6: channel 3's mode; bits 5-0: the timers' control.
+                // Channel 3's own frequencies run while either mode bit is
+                // set (Nuked-OPN2 and ymfm agree); with the bits 10, the
+                // CSM mode, timer A keys the channel as well.
+                let was_special = self.ch3_mode != 0;
+                self.ch3_mode = value & 0xC0;
+                let special = self.ch3_mode != 0;
+                self.channels[2].ch3_special = special;
                 self.timers.set_control(value);
+                if special != was_special {
+                    self.apply_ch3_frequencies();
+                }
             }
 
             0x28 => {
@@ -228,7 +236,7 @@ impl Ym2612 {
     /// and 0xA4 and theirs) hold: in channel 3's special mode, its fourth
     /// slot's, which those registers set there.
     pub(super) fn channel_frequency(&self, channel: usize) -> (u16, u8) {
-        if channel == 2 && self.ch3_mode & 0x40 != 0 {
+        if channel == 2 && self.ch3_mode != 0 {
             (self.ch3_fnum[3], self.ch3_block[3])
         } else {
             let operator = self.channels[channel].operator(0);
@@ -270,6 +278,14 @@ impl Ym2612 {
     fn write_channel_register(&mut self, channel_idx: usize, register: u8, value: u8) {
         // Match against full register for frequency/algorithm registers,
         // and against register & 0xF0 for per-operator registers
+        if matches!(register, 0xA8..=0xAA | 0xAC..=0xAE) {
+            // Channel 3's own frequencies, part 0's alone: part 1's set
+            // nothing any operator reads.
+            if channel_idx < 3 {
+                self.write_perchannel_register(channel_idx, register, value);
+            }
+            return;
+        }
         if matches!(register, 0xA0..=0xA2 | 0xA4..=0xA6 | 0xB0..=0xB2 | 0xB4..=0xB6) {
             // Per-channel registers (frequency, algorithm, stereo)
             self.write_perchannel_register(channel_idx, register, value);
@@ -379,79 +395,20 @@ impl Ym2612 {
     /// Write to per-channel register (frequency, algorithm, stereo)
     fn write_perchannel_register(&mut self, channel_idx: usize, register: u8, value: u8) {
         match register {
-            // CH3 Special Mode registers (part 0 only)
-            // The slots are Plutiedev's and Nuked OPN2's; the indices are what this
-            // code writes. In this core's order slot 3 is index 1 and slot 2 is
-            // index 2, so $A8/$AC and $AA/$AE drive each other's slot:
-            //   $A8/$AC -> Slot 3 (S3) -> operator index 2 (C1)
-            //   $A9/$AD -> Slot 1 (S1) -> operator index 0 (M1)
-            //   $AA/$AE -> Slot 2 (S2) -> operator index 1 (M2)
-            //   $A2/$A6 -> Slot 4 (S4) -> operator index 3 (C2) [normal channel reg]
-            0xA8 => {
-                // CH3 S3 (OP2) F-Number (low 8 bits)
-                let f_num_low = value as u16;
-                self.ch3_fnum[2] = (self.ch3_fnum[2] & 0x700) | f_num_low;
+            // Channel 3's own frequencies ([`CH3_FREQUENCY_OPERATORS`]):
+            // kept whether its mode runs or not, given to their operators
+            // while it runs.
+            0xA8..=0xAA => {
+                let operator = CH3_FREQUENCY_OPERATORS[usize::from(register - 0xA8)];
+                self.ch3_fnum[operator] = (self.ch3_fnum[operator] & 0x700) | u16::from(value);
+                self.apply_ch3_operator(operator);
             }
-            0xA9 => {
-                // CH3 S1 (OP0) F-Number (low 8 bits)
-                let f_num_low = value as u16;
-                self.ch3_fnum[0] = (self.ch3_fnum[0] & 0x700) | f_num_low;
-            }
-            0xAA => {
-                // CH3 S2 (OP1) F-Number (low 8 bits)
-                let f_num_low = value as u16;
-                self.ch3_fnum[1] = (self.ch3_fnum[1] & 0x700) | f_num_low;
-            }
-            0xAC => {
-                // CH3 S3 (OP2) F-Number (high 3 bits) and Block
-                let block = (value >> 3) & 0x07;
-                let f_num_high = (value & 0x07) as u16;
-                self.ch3_fnum[2] = (self.ch3_fnum[2] & 0x0FF) | (f_num_high << 8);
-                self.ch3_block[2] = block;
-                // Apply to CH3 OP2 if special mode is active
-                if (self.ch3_mode & 0x40) != 0 {
-                    self.channels[2].operator_mut(2).freq_number = self.ch3_fnum[2];
-                    self.channels[2].operator_mut(2).block = self.ch3_block[2];
-                    self.channels[2].operator_mut(2).update_phase_increment();
-                    self.channels[2].operator_mut(2).update_key_code();
-                    // Sync per-operator freq for LFO PM
-                    self.channels[2].op_fnum[2] = self.ch3_fnum[2];
-                    self.channels[2].op_block[2] = self.ch3_block[2];
-                }
-            }
-            0xAD => {
-                // CH3 S1 (OP0) F-Number (high 3 bits) and Block
-                let block = (value >> 3) & 0x07;
-                let f_num_high = (value & 0x07) as u16;
-                self.ch3_fnum[0] = (self.ch3_fnum[0] & 0x0FF) | (f_num_high << 8);
-                self.ch3_block[0] = block;
-                // Apply to CH3 OP0 if special mode is active
-                if (self.ch3_mode & 0x40) != 0 {
-                    self.channels[2].operator_mut(0).freq_number = self.ch3_fnum[0];
-                    self.channels[2].operator_mut(0).block = self.ch3_block[0];
-                    self.channels[2].operator_mut(0).update_phase_increment();
-                    self.channels[2].operator_mut(0).update_key_code();
-                    // Sync per-operator freq for LFO PM
-                    self.channels[2].op_fnum[0] = self.ch3_fnum[0];
-                    self.channels[2].op_block[0] = self.ch3_block[0];
-                }
-            }
-            0xAE => {
-                // CH3 S2 (OP1) F-Number (high 3 bits) and Block
-                let block = (value >> 3) & 0x07;
-                let f_num_high = (value & 0x07) as u16;
-                self.ch3_fnum[1] = (self.ch3_fnum[1] & 0x0FF) | (f_num_high << 8);
-                self.ch3_block[1] = block;
-                // Apply to CH3 OP1 if special mode is active
-                if (self.ch3_mode & 0x40) != 0 {
-                    self.channels[2].operator_mut(1).freq_number = self.ch3_fnum[1];
-                    self.channels[2].operator_mut(1).block = self.ch3_block[1];
-                    self.channels[2].operator_mut(1).update_phase_increment();
-                    self.channels[2].operator_mut(1).update_key_code();
-                    // Sync per-operator freq for LFO PM
-                    self.channels[2].op_fnum[1] = self.ch3_fnum[1];
-                    self.channels[2].op_block[1] = self.ch3_block[1];
-                }
+            0xAC..=0xAE => {
+                let operator = CH3_FREQUENCY_OPERATORS[usize::from(register - 0xAC)];
+                self.ch3_fnum[operator] =
+                    (self.ch3_fnum[operator] & 0x0FF) | (u16::from(value & 0x07) << 8);
+                self.ch3_block[operator] = (value >> 3) & 0x07;
+                self.apply_ch3_operator(operator);
             }
 
             0xA0..=0xA2 => {
@@ -459,7 +416,7 @@ impl Ym2612 {
                 let f_num_low = value as u16;
 
                 // Update all operators in the channel (or CH3 OP3 if CH3 special mode)
-                if channel_idx == 2 && (self.ch3_mode & 0x40) != 0 {
+                if channel_idx == 2 && self.ch3_mode != 0 {
                     // CH3 special mode: only update OP3 (OP0-2 use independent frequencies)
                     let current_f_num = self.ch3_fnum[3];
                     let new_f_num = (current_f_num & 0x700) | f_num_low;
@@ -495,7 +452,7 @@ impl Ym2612 {
                 let f_num_high = (value & 0x07) as u16;
 
                 // Update all operators in the channel (or CH3 OP3 if CH3 special mode)
-                if channel_idx == 2 && (self.ch3_mode & 0x40) != 0 {
+                if channel_idx == 2 && self.ch3_mode != 0 {
                     // CH3 special mode: only update OP3 (OP0-2 use independent frequencies)
                     let current_f_num = self.ch3_fnum[3];
                     let new_f_num = (current_f_num & 0xFF) | (f_num_high << 8);
@@ -558,6 +515,51 @@ impl Ym2612 {
             }
 
             _ => {}
+        }
+    }
+
+    /// Channel 3's operator `operator` (0 to 2) at its own frequency, while
+    /// the mode runs.
+    fn apply_ch3_operator(&mut self, operator: usize) {
+        if self.ch3_mode == 0 {
+            return;
+        }
+        let (fnum, block) = (self.ch3_fnum[operator], self.ch3_block[operator]);
+        let op = self.channels[2].operator_mut(operator);
+        op.freq_number = fnum;
+        op.block = block;
+        op.update_phase_increment();
+        op.update_key_code();
+        self.channels[2].op_fnum[operator] = fnum;
+        self.channels[2].op_block[operator] = block;
+    }
+
+    /// Channel 3's operators 0 to 2 at the frequencies its mode gives them,
+    /// as the mode starts or stops (a `$27` write, a reset): their own
+    /// while it runs, the channel's (slot 4's, the $A2/$A6 frequency) when
+    /// it stops.
+    pub(super) fn apply_ch3_frequencies(&mut self) {
+        let (fnum, block) = {
+            let op = self.channels[2].operator(3);
+            (op.freq_number, op.block)
+        };
+        if self.ch3_mode != 0 {
+            self.ch3_fnum[3] = fnum;
+            self.ch3_block[3] = block;
+            self.channels[2].op_fnum[3] = fnum;
+            self.channels[2].op_block[3] = block;
+            for operator in 0..3 {
+                self.apply_ch3_operator(operator);
+            }
+        } else {
+            self.channels[2].set_base_frequency(fnum, block);
+            for operator in 0..3 {
+                let op = self.channels[2].operator_mut(operator);
+                op.freq_number = fnum;
+                op.block = block;
+                op.update_phase_increment();
+                op.update_key_code();
+            }
         }
     }
 }

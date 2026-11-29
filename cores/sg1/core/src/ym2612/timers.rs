@@ -182,9 +182,10 @@ impl Timers {
         self.mode & 0xC0
     }
 
-    /// Check if CSM mode is active (bit 7 of mode)
+    /// Whether channel 3 runs in the CSM mode: bits 7-6 of the mode are 10
+    /// (the bits 11 run its own frequencies alone, as 01 does).
     pub fn is_csm_mode(&self) -> bool {
-        (self.mode & 0x80) != 0
+        (self.mode & 0xC0) == 0x80
     }
 
     /// Check and clear timer A overflow (for CSM mode checking).
@@ -487,6 +488,10 @@ mod tests {
         timers.set_control(0x40);
         assert_eq!(timers.get_ch3_mode(), 0x40);
         assert!(!timers.is_csm_mode());
+
+        timers.set_control(0xC0);
+        assert_eq!(timers.get_ch3_mode(), 0xC0);
+        assert!(!timers.is_csm_mode(), "the bits 11 are not the CSM mode");
     }
 
     #[test]

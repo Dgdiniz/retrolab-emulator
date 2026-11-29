@@ -507,6 +507,7 @@ impl Ym2612 {
 
     /// Reset the chip to initial state; the debugger's mutes stay.
     pub fn reset(&mut self) {
+        let ch3_was_special = self.ch3_mode != 0;
         for channel in &mut self.channels {
             channel.reset();
         }
@@ -536,6 +537,11 @@ impl Ym2612 {
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
         self.csm_key_state = 0;
+        // Channel 3 leaves its special mode: its operators play the
+        // channel's frequency again.
+        if ch3_was_special {
+            self.apply_ch3_frequencies();
+        }
     }
 
     /// Reset driven by the Z80 reset line (`$A11200`). On hardware the YM2612 `/IC`
@@ -556,6 +562,7 @@ impl Ym2612 {
             false => [0; 6],
         };
 
+        let ch3_was_special = self.ch3_mode != 0;
         for channel in &mut self.channels {
             channel.reset();
         }
@@ -569,6 +576,11 @@ impl Ym2612 {
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
         self.csm_key_state = 0;
+        // Channel 3 leaves its special mode: its operators play the
+        // channel's frequency again.
+        if ch3_was_special {
+            self.apply_ch3_frequencies();
+        }
         self.address_latch_part0 = 0;
         self.address_latch_part1 = 0;
         self.eg_samples = 0;
