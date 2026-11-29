@@ -97,9 +97,19 @@ pub struct Channel {
     /// 0 = no feedback, 7 = maximum feedback
     feedback: u8,
 
-    /// Last two OP1 outputs for feedback calculation
-    /// Real YM2612 uses average of last two outputs: (out[-1] + out[-2]) / 2
+    /// Slot 1's last two outputs: its feedback is their sum shifted down
+    /// by 10 - FB, and slot 3 hears the last of them in algorithms 1 and 5
+    /// (the chip computes its slots in the order 1, 3, 2, 4).
     op1_prev: [i16; 2],
+
+    /// Slot 2's (the first carrier's) output of the sample before. The chip
+    /// computes its slots in the order 1, 3, 2, 4, so an operator computed
+    /// before its source hears the source's output of the sample before:
+    /// slot 3 hears slot 2's in algorithms 0, 1 and 2, and slot 4 in
+    /// algorithm 3 (Nuked-OPN2's reading of the die; MAME's older core
+    /// calls it the memory). Machine state: a savestate's extension holds
+    /// it.
+    op2_prev: i16,
 
     /// Stereo output flags (L/R)
     stereo: StereoFlags,
@@ -143,6 +153,7 @@ impl Channel {
             algorithm: Algorithm::Algorithm0,
             feedback: 0,
             op1_prev: [0; 2],
+            op2_prev: 0,
             stereo: StereoFlags::both(),
             pms: 0,
             fnum: 0,
@@ -274,14 +285,7 @@ impl Channel {
         am_value: u8,
         envelope_clock: Option<u32>,
     ) -> i16 {
-        // Calculate feedback modulation for OP1
-        // Real YM2612 uses average of last two OP1 outputs
-        let fb_mod = if self.feedback > 0 {
-            let avg = ((self.op1_prev[0] as i32) + (self.op1_prev[1] as i32)) / 2;
-            (avg >> (9 - self.feedback as i32)) as i16
-        } else {
-            0
-        };
+        let fb_mod = self.feedback_modulation();
 
         // The LFO's vibrato: an offset to the F-number, from its upper seven
         // bits, the PMS and the LFO's step (the table of LFO_PM_OUTPUT),
@@ -369,7 +373,7 @@ impl Channel {
         // Per-operator PM for CH3 special mode support.
         let eg = envelope_clock;
         let output = match self.algorithm {
-            // Alg 0: M1 -> C1 -> M2 -> C2 -> out
+            // Alg 0: M1 -> C1 -> M2 -> C2 -> out (M2 hears C1 a sample late)
             Algorithm::Algorithm0 => {
                 let m1 = self.operators[M1].clock_full(
                     fb_with_pm,
@@ -384,7 +388,7 @@ impl Channel {
                     eg,
                 );
                 let m2 = self.operators[M2].clock_full(
-                    c1 >> 1,
+                    self.op2_prev >> 1,
                     am_attenuation[M2],
                     vibrato_fnum[M2],
                     eg,
@@ -396,9 +400,11 @@ impl Channel {
                     eg,
                 );
                 self.op1_prev = [m1, self.op1_prev[0]];
+                self.op2_prev = c1;
                 c2
             }
-            // Alg 1: (M1 + C1) -> M2 -> C2 -> out
+            // Alg 1: (M1 + C1) -> M2 -> C2 -> out (M2 hears both a sample
+            // late)
             Algorithm::Algorithm1 => {
                 let m1 = self.operators[M1].clock_full(
                     fb_with_pm,
@@ -407,7 +413,7 @@ impl Channel {
                     eg,
                 );
                 let c1 = self.operators[C1].clock_full(0, am_attenuation[C1], vibrato_fnum[C1], eg);
-                let sum = (m1 as i32 + c1 as i32).clamp(-32768, 32767) as i16;
+                let sum = (i32::from(self.op1_prev[0]) + i32::from(self.op2_prev)) as i16;
                 let m2 = self.operators[M2].clock_full(
                     sum >> 1,
                     am_attenuation[M2],
@@ -421,9 +427,11 @@ impl Channel {
                     eg,
                 );
                 self.op1_prev = [m1, self.op1_prev[0]];
+                self.op2_prev = c1;
                 c2
             }
-            // Alg 2: M1 + (C1 -> M2) -> C2 -> out
+            // Alg 2: M1 + (C1 -> M2) -> C2 -> out (M2 hears C1 a sample
+            // late)
             Algorithm::Algorithm2 => {
                 let m1 = self.operators[M1].clock_full(
                     fb_with_pm,
@@ -433,7 +441,7 @@ impl Channel {
                 );
                 let c1 = self.operators[C1].clock_full(0, am_attenuation[C1], vibrato_fnum[C1], eg);
                 let m2 = self.operators[M2].clock_full(
-                    c1 >> 1,
+                    self.op2_prev >> 1,
                     am_attenuation[M2],
                     vibrato_fnum[M2],
                     eg,
@@ -446,9 +454,11 @@ impl Channel {
                     eg,
                 );
                 self.op1_prev = [m1, self.op1_prev[0]];
+                self.op2_prev = c1;
                 c2
             }
-            // Alg 3: (M1 -> C1) + M2 -> C2 -> out
+            // Alg 3: (M1 -> C1) + M2 -> C2 -> out (C2 hears C1 a sample
+            // late)
             Algorithm::Algorithm3 => {
                 let m1 = self.operators[M1].clock_full(
                     fb_with_pm,
@@ -463,7 +473,7 @@ impl Channel {
                     eg,
                 );
                 let m2 = self.operators[M2].clock_full(0, am_attenuation[M2], vibrato_fnum[M2], eg);
-                let sum = (c1 as i32 + m2 as i32).clamp(-32768, 32767) as i16;
+                let sum = (i32::from(self.op2_prev) + i32::from(m2)) as i16;
                 let c2 = self.operators[C2].clock_full(
                     sum >> 1,
                     am_attenuation[C2],
@@ -471,6 +481,7 @@ impl Channel {
                     eg,
                 );
                 self.op1_prev = [m1, self.op1_prev[0]];
+                self.op2_prev = c1;
                 c2
             }
             // Alg 4: (M1 -> C1) + (M2 -> C2) -> out
@@ -495,9 +506,10 @@ impl Channel {
                     eg,
                 );
                 self.op1_prev = [m1, self.op1_prev[0]];
-                (c1 as i32 + c2 as i32).clamp(-32768, 32767) as i16
+                self.op2_prev = c1;
+                Self::carriers_sum(&[c1, c2])
             }
-            // Alg 5: M1 -> (C1 + M2 + C2) -> out
+            // Alg 5: M1 -> (C1 + M2 + C2) -> out (M2 hears M1 a sample late)
             Algorithm::Algorithm5 => {
                 let m1 = self.operators[M1].clock_full(
                     fb_with_pm,
@@ -508,12 +520,17 @@ impl Channel {
                 let m1_mod = m1 >> 1; // halved for non-feedback modulation
                 let c1 =
                     self.operators[C1].clock_full(m1_mod, am_attenuation[C1], vibrato_fnum[C1], eg);
-                let m2 =
-                    self.operators[M2].clock_full(m1_mod, am_attenuation[M2], vibrato_fnum[M2], eg);
+                let m2 = self.operators[M2].clock_full(
+                    self.op1_prev[0] >> 1,
+                    am_attenuation[M2],
+                    vibrato_fnum[M2],
+                    eg,
+                );
                 let c2 =
                     self.operators[C2].clock_full(m1_mod, am_attenuation[C2], vibrato_fnum[C2], eg);
                 self.op1_prev = [m1, self.op1_prev[0]];
-                (c1 as i32 + m2 as i32 + c2 as i32).clamp(-32768, 32767) as i16
+                self.op2_prev = c1;
+                Self::carriers_sum(&[m2, c1, c2])
             }
             // Alg 6: (M1 -> C1) + M2 + C2 -> out
             Algorithm::Algorithm6 => {
@@ -532,7 +549,8 @@ impl Channel {
                 let m2 = self.operators[M2].clock_full(0, am_attenuation[M2], vibrato_fnum[M2], eg);
                 let c2 = self.operators[C2].clock_full(0, am_attenuation[C2], vibrato_fnum[C2], eg);
                 self.op1_prev = [m1, self.op1_prev[0]];
-                (c1 as i32 + m2 as i32 + c2 as i32).clamp(-32768, 32767) as i16
+                self.op2_prev = c1;
+                Self::carriers_sum(&[m2, c1, c2])
             }
             // Alg 7: M1 + C1 + M2 + C2 -> out (all carriers, no modulation)
             Algorithm::Algorithm7 => {
@@ -546,16 +564,55 @@ impl Channel {
                 let m2 = self.operators[M2].clock_full(0, am_attenuation[M2], vibrato_fnum[M2], eg);
                 let c2 = self.operators[C2].clock_full(0, am_attenuation[C2], vibrato_fnum[C2], eg);
                 self.op1_prev = [m1, self.op1_prev[0]];
-                (m1 as i32 + c1 as i32 + m2 as i32 + c2 as i32).clamp(-32768, 32767) as i16
+                self.op2_prev = c1;
+                Self::carriers_sum(&[m1, m2, c1, c2])
             }
         };
 
-        // Per-channel 14-bit clamping (the chip's behaviour; checked against
-        // Genesis Plus GX).
-        // On real YM2612, each channel's DAC output is 14-bit, so it cannot
-        // exceed -8192..8191 regardless of algorithm. Multi-carrier algorithms
-        // (5, 6, 7) can sum 3-4 operators exceeding this range without clamping.
+        // A channel's output is 14 bits; the DAC takes its top 9, the sum of
+        // several carriers 9 bits already.
         output.clamp(-8192, 8191)
+    }
+
+    /// Slot 1's feedback: the sum of its last two outputs shifted down by
+    /// 10 - FB as one arithmetic shift (odd negative sums rounding toward
+    /// minus infinity, as the chip shifts them: Nuked-OPN2's reading of the
+    /// die); none at FB 0.
+    #[inline(always)]
+    fn feedback_modulation(&self) -> i16 {
+        if self.feedback == 0 {
+            return 0;
+        }
+        let sum = i32::from(self.op1_prev[0]) + i32::from(self.op1_prev[1]);
+        (sum >> (10 - i32::from(self.feedback))) as i16
+    }
+
+    /// The carriers' sum as the chip adds them: each carrier cut to 9 bits
+    /// (its 5 low bits dropped, toward minus infinity), added in the order
+    /// the chip computes its slots (1, 3, 2, 4) with the running sum held
+    /// to 9 bits, -256 to 255, after each (Nuked-OPN2's reading of the
+    /// die), so a carrier can bring back a partial sum that clipped. At 14
+    /// bits, the 5 low bits clear.
+    #[inline(always)]
+    fn carriers_sum(carriers: &[i16]) -> i16 {
+        let mut sum = 0i32;
+        for &carrier in carriers {
+            sum = (sum + (i32::from(carrier) >> 5)).clamp(-256, 255);
+        }
+        (sum << 5) as i16
+    }
+
+    /// Slot 2's output of the sample before, which the slots the chip
+    /// computes before slot 2 hear (the one-sample memory): a savestate's
+    /// extension.
+    pub(super) fn slot2_output(&self) -> i16 {
+        self.op2_prev
+    }
+
+    /// Make slot 2's output of the sample before `output` (a savestate's
+    /// extension, after [`Self::from_savestate`]).
+    pub(super) fn set_slot2_output(&mut self, output: i16) {
+        self.op2_prev = output;
     }
 
     /// Calculate AM attenuation for an operator based on LFO AM value and operator AMS
@@ -627,6 +684,7 @@ impl Channel {
             op.reset();
         }
         self.op1_prev = [0; 2];
+        self.op2_prev = 0;
         // Keep stereo flags as-is on reset for compatibility.
         // Games may not re-write $B4 after reset and expect sound to continue.
         self.ch3_special = false;
@@ -664,6 +722,9 @@ impl Channel {
         self.algorithm = Algorithm::from_u8(s.algorithm);
         self.feedback = s.feedback;
         self.op1_prev = s.op1_prev;
+        // The layout holds no slot 2 output: 0, as an older build had none,
+        // until the extension says.
+        self.op2_prev = 0;
         self.stereo = StereoFlags::from_register(s.stereo);
         self.pms = s.pms;
         self.fnum = s.fnum;
@@ -677,6 +738,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ym2612::tables::compute_operator_output;
 
     #[test]
     fn test_channel_creation() {
@@ -875,6 +937,104 @@ mod tests {
         assert!(
             output.abs() > 100,
             "Should have output from additive synthesis"
+        );
+    }
+
+    /// The chip computes a channel's slots in the order 1, 3, 2, 4, so an
+    /// operator computed before its source hears the source's output of
+    /// the sample before (Nuked-OPN2's reading of the die): slot 3 hears
+    /// slot 2 a sample late in algorithms 0, 1 and 2, and slot 1 in
+    /// algorithms 1 and 5; slot 4 hears slot 2 a sample late in algorithm
+    /// 3. The listening operator stands at phase 0 here, so its output is
+    /// its modulation's alone.
+    #[test]
+    fn an_operator_computed_before_its_source_hears_it_a_sample_late() {
+        // A source: an operator, and whether it is heard a sample late.
+        type Source = (usize, bool);
+        // The algorithm, the operator listening, and its sources.
+        let cases: [(u8, usize, &[Source]); 5] = [
+            (0, 1, &[(2, true)]),
+            (1, 1, &[(0, true), (2, true)]),
+            (2, 1, &[(2, true)]),
+            (3, 3, &[(2, true), (1, false)]),
+            (5, 1, &[(0, true)]),
+        ];
+        for (algorithm, listener, sources) in cases {
+            let mut channel = Channel::new(7_670_454);
+            channel.set_algorithm(algorithm);
+            for i in 0..4 {
+                let number = if i == listener {
+                    0
+                } else {
+                    0x2CE + 0x40 * i as u16
+                };
+                let op = channel.operator_mut(i);
+                op.set_frequency(number, 4, 1 + i as u8);
+                op.total_level = 0;
+                op.envelope_mut().attack_rate = 31;
+                op.key_on();
+            }
+            let mut outputs: Vec<[i16; 4]> = Vec::new();
+            for _ in 0..64 {
+                channel.clock();
+                outputs.push(std::array::from_fn(|i| channel.operator(i).get_output()));
+            }
+            for n in 2..outputs.len() {
+                let modulation: i32 = sources
+                    .iter()
+                    .map(|&(source, late)| i32::from(outputs[n - usize::from(late)][source]))
+                    .sum();
+                let heard = compute_operator_output(0, (modulation >> 1) as i16, 0, 0);
+                assert_eq!(
+                    outputs[n][listener], heard,
+                    "algorithm {algorithm}, sample {n}"
+                );
+            }
+        }
+    }
+
+    /// Slot 1's feedback is the sum of its last two outputs shifted down by
+    /// 10 - FB as one arithmetic shift (Nuked-OPN2's reading of the die):
+    /// an odd negative sum rounds toward minus infinity, where halving it
+    /// first rounded it toward 0.
+    #[test]
+    fn the_feedback_shifts_the_sum_of_the_last_two_outputs() {
+        let mut channel = Channel::new(7_670_454);
+        for (feedback, outputs, modulation) in [
+            (7, [-1, 0], -1),
+            (7, [-3, -4], -1),
+            (6, [5, -6], -1),
+            (6, [100, 37], 8),
+            (1, [8191, 8191], 31),
+            (1, [-8192, -8191], -32),
+        ] {
+            channel.set_feedback(feedback);
+            channel.op1_prev = outputs;
+            assert_eq!(
+                channel.feedback_modulation(),
+                modulation,
+                "{outputs:?} at FB {feedback}"
+            );
+        }
+        channel.set_feedback(0);
+        assert_eq!(channel.feedback_modulation(), 0, "none at FB 0");
+    }
+
+    /// The carriers reach the channel as 9 bits each, added in the order
+    /// the chip computes its slots with the running sum held to 9 bits
+    /// after each (Nuked-OPN2's reading of the die): a carrier can bring
+    /// back a sum that clipped.
+    #[test]
+    fn the_carriers_add_as_9_bits_held_after_each() {
+        // Each cut to 9 bits, toward minus infinity.
+        assert_eq!(Channel::carriers_sum(&[31, -1]), -32);
+        // 255 and 255 hold at 255, and -256 brings the sum to -1, where
+        // clipping once at the end would give 254.
+        assert_eq!(Channel::carriers_sum(&[8191, 8191, -8192, 0]), -32);
+        // A sum that stays in range is the plain sum of the 9-bit values.
+        assert_eq!(
+            Channel::carriers_sum(&[1000, 2000, -500]),
+            ((1000 >> 5) + (2000 >> 5) + (-500 >> 5)) << 5
         );
     }
 

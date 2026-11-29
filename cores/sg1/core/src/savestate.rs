@@ -845,6 +845,10 @@ pub struct Ym2612Internals {
     pub frequency_latch: Option<u8>,
     /// Channel 3's own latch, of `$AC-$AE`, which `$A8-$AA` take.
     pub ch3_frequency_latch: Option<u8>,
+    /// Each channel's slot 2 output of the sample before, which the slots
+    /// the chip computes before slot 2 hear (the one-sample memory between
+    /// operators); 0 where none sounded.
+    pub slot2_outputs: [i16; 6],
 }
 
 /// The PSG's part of [`GenesisExtension`] as its first version laid it

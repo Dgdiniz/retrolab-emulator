@@ -169,7 +169,8 @@ impl Ym2612 {
     /// What the chip holds between two of its samples that neither a
     /// register nor the layout shows: the keys its envelopes have still to
     /// take, each channel's slot 1 key still to latch, the CSM key-ons still
-    /// to be taken, and the latches the frequencies are written through.
+    /// to be taken, the latches the frequencies are written through, and
+    /// each channel's slot 2 output of the sample before.
     pub fn internals(&self) -> Ym2612Internals {
         Ym2612Internals {
             untaken_keys: std::array::from_fn(|channel| {
@@ -186,6 +187,7 @@ impl Ym2612 {
             csm_key_ons: self.csm_key_ons.iter().copied().collect(),
             frequency_latch: self.frequency_latch,
             ch3_frequency_latch: self.ch3_frequency_latch,
+            slot2_outputs: std::array::from_fn(|channel| self.channels[channel].slot2_output()),
         }
     }
 
@@ -206,5 +208,8 @@ impl Ym2612 {
         self.csm_key_ons = internals.csm_key_ons.iter().copied().collect();
         self.frequency_latch = internals.frequency_latch;
         self.ch3_frequency_latch = internals.ch3_frequency_latch;
+        for (channel, &output) in self.channels.iter_mut().zip(&internals.slot2_outputs) {
+            channel.set_slot2_output(output);
+        }
     }
 }

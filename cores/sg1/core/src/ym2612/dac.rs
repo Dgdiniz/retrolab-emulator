@@ -1,8 +1,9 @@
 //! The chip's DAC: what each channel reaches each side of the output as.
 //!
-//! Both chips hand each channel to the DAC as a 9-bit number, the
-//! operator's 14-bit result with its 5 low bits cleared, so a channel
-//! faded below one step keeps toggling about it instead of fading out.
+//! Both chips hand each channel to the DAC as a 9-bit number, the sum of
+//! its carriers, each one's 14-bit result with its 5 low bits cleared,
+//! held to 9 bits as they are added, so a channel faded below one step
+//! keeps toggling about it instead of fading out.
 //! The discrete YM2612 of the first consoles misses its zero: its DAC's
 //! levels either side of zero lie further apart than the others, the
 //! negative ones 3 of its steps lower and the others 4 higher (the
