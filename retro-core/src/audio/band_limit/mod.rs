@@ -39,7 +39,7 @@
 
 mod filter;
 mod kernel;
-mod math;
+pub mod math;
 mod resampler;
 #[cfg(test)]
 mod spectrum;

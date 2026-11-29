@@ -244,7 +244,7 @@ fn the_dac_stem_holds_channel_6_while_the_dac_plays() {
     }
     emu.render_frame();
     let take = emu.take_stems().expect("armed");
-    let level = FmDacModel::Discrete.output((0xF0 - 128) << 6, true) as f32 / 8192.0 * 0.75 / 6.0;
+    let level = FmDacModel::Discrete.output((0xF0 - 128) << 6, true) as f32 / 8192.0 * 1.5 / 6.0;
     let fall = (-2.0 * std::f64::consts::PI * 10.0 / 44_100.0).exp();
     // A stereo stem: two values a sample frame.
     let dac = stem(&take, &layout, "dac");

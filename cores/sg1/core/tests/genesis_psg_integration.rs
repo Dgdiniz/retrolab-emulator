@@ -182,8 +182,8 @@ fn test_psg_produces_audio_signal() {
     }
 
     // Should have non-zero samples. A tone channel is 0 or its volume, and
-    // the mix gives the PSG's channels a quarter of its share (0.25) each,
-    // so its first step up reaches about 0.0625 at the output.
+    // the mix gives the PSG's channels a quarter of its share (0.5) each,
+    // so its first step up reaches about 0.125 at the output.
     let max_amplitude = buffer.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
     assert!(
         max_amplitude > 0.05,
@@ -274,8 +274,8 @@ fn test_psg_noise_channel() {
     }
 
     // Should produce noise. Same calibration as test_psg_produces_audio_signal:
-    // a channel at full volume steps up to about 0.0625 (the 4 channels'
-    // quarter each of the PSG's share, 0.25), and through the console's
+    // a channel at full volume steps up to about 0.125 (the 4 channels'
+    // quarter each of the PSG's share, 0.5), and through the console's
     // coupling the noise varies around 0.
     let max_amplitude = buffer.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
     assert!(

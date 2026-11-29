@@ -6,6 +6,7 @@
 use std::iter::Peekable;
 use std::sync::Arc;
 
+use retro_core::audio::band_limit::math::exp;
 use retro_core::audio::{
     merge_by_time, BandLimitedSteps, IntegerRateConverter, OutputFilter, SampleKind, SampleTime,
     SincKernel, SoundChipKind, SoundCore, SoundEvent, SoundLog, SoundLogContents, SoundLogEntry,
@@ -21,10 +22,15 @@ use crate::ym2612::{DacStatus, FmDacModel, LfoStatus, TimerStatus, YmLevels, YM_
 
 /// The PSG's share of the mix, and the YM2612's: the PSG at full scale is
 /// about a third of the FM at full scale (0.34, the ratio Genesis Plus
-/// GX's default levels give); 0.25 and 0.75 give 0.333, with the most the
-/// mix can reach 1.0.
-const PSG_SHARE: f32 = 0.25;
-const FM_SHARE: f32 = 0.75;
+/// GX's default levels give); 0.5 and 1.5 give 0.333. The console's output
+/// is analog and its line level differs by model, so no digital level is
+/// the console's; these place the mix near where Genesis Plus GX plays.
+/// Every channel at full scale sums to 2.0, past full scale, and the
+/// limiter (`soft_limit`) takes what passes its threshold: games come
+/// near it seldom (in 8 of the 41 commercial golden runs, at most 0.37 % of
+/// the time, by at most 1.43 dB).
+const PSG_SHARE: f32 = 0.5;
+const FM_SHARE: f32 = 1.5;
 
 /// An FM channel's stem as it enters the master: its share of the
 /// YM2612's sum, which divides by 6, and of the mix; a PSG channel's, of
@@ -333,7 +339,9 @@ pub(super) fn stem_recorder(rate: u32) -> StemRecorder<f32> {
 
 /// The mix's limiter: below 0.8 the signal passes through linearly, above
 /// it a smooth compression takes the place of a hard clip. Always in
-/// [-1, 1].
+/// [-1, 1]. Its exponential is retro-core's series, not the library's,
+/// whose last place may differ between a native build and a WebAssembly
+/// one: a sample past the threshold comes out the same on both.
 #[inline]
 fn soft_limit(x: f32) -> f32 {
     const THRESHOLD: f32 = 0.8;
@@ -342,7 +350,8 @@ fn soft_limit(x: f32) -> f32 {
     } else {
         let sign = x.signum();
         let excess = x.abs() - THRESHOLD;
-        let compressed = THRESHOLD + (1.0 - THRESHOLD) * (1.0 - (-excess * 3.0).exp());
+        let fall = exp(f64::from(-excess * 3.0)) as f32;
+        let compressed = THRESHOLD + (1.0 - THRESHOLD) * (1.0 - fall);
         sign * compressed.min(1.0)
     }
 }

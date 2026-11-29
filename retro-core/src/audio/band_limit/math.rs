@@ -1,9 +1,10 @@
-//! The functions the kernels and the filter are built from, worked out by
-//! series of additions, subtractions, multiplications and divisions: IEEE
-//! 754 rounds those (and the square root) exactly on every target, where
-//! the library's transcendental functions may differ by a unit in the last
-//! place between a native build and a WebAssembly one, and so would every
-//! sample made from them.
+//! The functions the kernels and the filter are built from, and the
+//! exponential a core's own curve on its samples takes (the Mega Drive's
+//! limiter), worked out by series of additions, subtractions,
+//! multiplications and divisions: IEEE 754 rounds those (and the square
+//! root) exactly on every target, where the library's transcendental
+//! functions may differ by a unit in the last place between a native build
+//! and a WebAssembly one, and so would every sample made from them.
 
 use std::f64::consts::PI;
 
@@ -35,7 +36,7 @@ pub(super) fn sin_pi(x: f64) -> f64 {
 }
 
 /// e^x: halved until small, its series there, then squared back.
-pub(super) fn exp(x: f64) -> f64 {
+pub fn exp(x: f64) -> f64 {
     let mut halvings = 0;
     let mut y = x;
     while y.abs() > 0.5 {
