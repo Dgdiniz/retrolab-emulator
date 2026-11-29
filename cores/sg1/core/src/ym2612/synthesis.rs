@@ -7,7 +7,7 @@ use retro_core::audio::{AudioChip, AudioChipInfo, ChannelType, IntegerRateConver
 use retro_core::cpu::Clockable;
 
 use super::{
-    lfo, Ym2612, YmLevels, CLOCKS_PER_SAMPLE, MAX_OUTPUT_SAMPLES, MAX_TIMER_ACCUMULATOR,
+    Ym2612, YmLevels, CLOCKS_PER_SAMPLE, MAX_OUTPUT_SAMPLES, MAX_TIMER_ACCUMULATOR,
     SAMPLES_PER_ENVELOPE_STEP,
 };
 
@@ -153,7 +153,7 @@ impl Ym2612 {
     /// Make one of the chip's samples by running the full FM pipeline once.
     /// Returns (left, right) in [-1.0, 1.0].
     fn generate_one_sample(&mut self) -> (f32, f32) {
-        self.lfo.clock(lfo::CHIP_SAMPLE);
+        self.lfo.clock();
 
         // The envelopes step every third sample (clock / 144 / 3 ~ 17.8
         // kHz), every operator at the count of the chip's one envelope
@@ -187,14 +187,19 @@ impl Ym2612 {
         // leaves the channel's output out of the sum. The DAC gives each
         // side its level from the channel's 14-bit output, whether the
         // channel is panned to that side or not; the DAC register plays in
-        // channel 6's place, its 8 bits raised to the 14, through the same
-        // DAC.
+        // channel 6's place, its 9 bits raised to the 14, through the same
+        // DAC. Channel 6 runs whether the DAC plays in its place or not:
+        // its envelopes and phases go on, so a note keyed while the DAC
+        // plays has moved on when the DAC stops (Nuked-OPN2's reading of
+        // the die: the DAC takes the channel's place at the output alone).
         for i in 0..6 {
             let stereo = self.channels[i].get_stereo();
+            let channel =
+                i32::from(self.channels[i].clock_with_lfo_eg(pm_step, am_value, envelope_clock));
             let value = if i == 5 && self.dac_enabled {
-                i32::from(self.dac_value) << 6
+                i32::from(self.dac_value) << 6 | i32::from(self.dac_low_bit) << 5
             } else {
-                i32::from(self.channels[i].clock_with_lfo_eg(pm_step, am_value, envelope_clock))
+                channel
             };
             let side = |panned: bool| dac.output(value, panned) as f32 / 8192.0;
             let output = (side(stereo.left), side(stereo.right));

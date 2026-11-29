@@ -110,6 +110,9 @@ impl Ym2612 {
             .from_savestate(s.lfo_enabled, s.lfo_freq, s.lfo_phase, s.lfo_counter);
         self.dac_enabled = s.dac_enabled;
         self.dac_value = s.dac_value;
+        // The layout holds no ninth bit: clear, as an older build had it,
+        // until the extension says.
+        self.dac_low_bit = false;
         self.dac_start_value = s.dac_start_value;
         let unsampled = s.clock_accumulator.max(0.0) as u32;
         self.unsampled = if unsampled > MAX_SAVED_UNSAMPLED {
@@ -169,8 +172,9 @@ impl Ym2612 {
     /// What the chip holds between two of its samples that neither a
     /// register nor the layout shows: the keys its envelopes have still to
     /// take, each channel's slot 1 key still to latch, the CSM key-ons still
-    /// to be taken, the latches the frequencies are written through, and
-    /// each channel's slot 2 output of the sample before.
+    /// to be taken, the latches the frequencies are written through, each
+    /// channel's slot 2 output of the sample before, and the DAC's ninth
+    /// bit.
     pub fn internals(&self) -> Ym2612Internals {
         Ym2612Internals {
             untaken_keys: std::array::from_fn(|channel| {
@@ -188,6 +192,7 @@ impl Ym2612 {
             frequency_latch: self.frequency_latch,
             ch3_frequency_latch: self.ch3_frequency_latch,
             slot2_outputs: std::array::from_fn(|channel| self.channels[channel].slot2_output()),
+            dac_low_bit: self.dac_low_bit,
         }
     }
 
@@ -211,5 +216,6 @@ impl Ym2612 {
         for (channel, &output) in self.channels.iter_mut().zip(&internals.slot2_outputs) {
             channel.set_slot2_output(output);
         }
+        self.dac_low_bit = internals.dac_low_bit;
     }
 }

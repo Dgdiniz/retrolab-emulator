@@ -79,18 +79,21 @@ fn a_saved_increment_reads_back_as_the_chip_s_own() {
 #[test]
 fn the_lfo_cycles_in_steps_of_the_chip_s_own_samples() {
     // A cycle is 128 steps, at rate 0 of 108 of the chip's own samples
-    // each, and the chip makes one sample each 144 input clocks.
+    // each, and the chip makes one sample each 144 input clocks: counted
+    // from a step, as the divider runs from the chip's reset.
     let mut ym = Ym2612::new(7_670_454, 44_100);
     ym.write_register(0, 0x22, 0x08); // LFO on, rate 0
 
     let mut samples = 0u32;
     let mut steps = 0u32;
     let mut phase = ym.lfo().get_phase();
-    while steps < 128 {
+    while steps < 129 {
         // A sample's clocks a call, so the phase is read after each.
         ym.clock(CLOCKS_PER_SAMPLE);
         ym.catch_up();
-        samples += 1;
+        if steps > 0 {
+            samples += 1;
+        }
         if ym.lfo().get_phase() != phase {
             phase = ym.lfo().get_phase();
             steps += 1;
@@ -98,6 +101,126 @@ fn the_lfo_cycles_in_steps_of_the_chip_s_own_samples() {
     }
 
     assert_eq!(samples, 128 * 108, "the chip's samples a cycle takes");
+}
+
+// The mode registers ($21-$2C) are part 0's alone: a part-1 write to them
+// sets nothing (Nuked-OPN2's reading of the die).
+#[test]
+fn the_mode_registers_take_no_part_1_write() {
+    let mut ym = Ym2612::new(7_670_454, 44_100);
+    for (register, value) in [
+        (0x22, 0x0F),
+        (0x24, 0xFF),
+        (0x26, 0xC6),
+        (0x27, 0x4F),
+        (0x28, 0xF6),
+        (0x2B, 0x80),
+        (0x2A, 0x40),
+        (0x2C, 0x08),
+    ] {
+        ym.write_register(1, register, value);
+    }
+    let fresh = Ym2612::new(7_670_454, 44_100);
+    assert_eq!(ym.register_image(), fresh.register_image());
+    assert_eq!(ym.internals(), fresh.internals());
+    // In part 0 they do.
+    ym.write_register(0, 0x28, 0xF6);
+    assert!(ym.channel(5).unwrap().operator(3).is_key_on());
+}
+
+// An operator or channel address whose low bits are 3 names no slot or
+// channel: the chip takes no write there, in either part.
+#[test]
+fn an_address_with_low_bits_3_names_nothing() {
+    let mut ym = Ym2612::new(7_670_454, 44_100);
+    for part in 0..2 {
+        for register in (0x33..=0xB7).step_by(4) {
+            ym.write_register(part, register, 0x5A);
+        }
+    }
+    let fresh = Ym2612::new(7_670_454, 44_100);
+    assert_eq!(ym.register_image(), fresh.register_image());
+}
+
+// With the LFO off its count rests at its first step, whose tremolo is the
+// deepest: an operator with AM on is attenuated by 126, shifted by its
+// channel's AMS, whether the LFO runs or not.
+#[test]
+fn an_operator_with_am_on_takes_the_deepest_tremolo_while_the_lfo_is_off() {
+    let note = |am: u8| {
+        let mut ym = Ym2612::new(7_670_454, 44_100);
+        write(&mut ym, 0, 0xB0, 0x07); // channel 1, algorithm 7
+        write(&mut ym, 0, 0xB4, 0xF0); // both sides, AMS 3
+        write(&mut ym, 0, 0x4C, 0x00); // slot 4: total level 0
+        write(&mut ym, 0, 0x5C, 0x1F); // attack rate 31
+        write(&mut ym, 0, 0x6C, am); // AM, decay rate 0
+        for slot in [0x40, 0x44, 0x48] {
+            write(&mut ym, 0, slot, 0x7F); // the others silent
+        }
+        write(&mut ym, 0, 0xA4, 0x22);
+        write(&mut ym, 0, 0xA0, 0x69);
+        write(&mut ym, 0, 0x28, 0x80); // slot 4 on
+        ym.clock(4 * CLOCKS_PER_SAMPLE);
+        ym.catch_up();
+        ym.channel(0).unwrap().operator(3).get_output()
+    };
+    let (plain, tremolo) = (note(0x00), note(0x80));
+    assert_ne!(plain, 0, "the note sounds");
+    // 126 units of attenuation, about 11.8 dB, at this sample's phase.
+    let level = |output: i16| f64::from(output).abs();
+    let db = 20.0 * (level(tremolo) / level(plain)).log10();
+    assert!((-12.5..-11.0).contains(&db), "{db} dB");
+}
+
+// Channel 6 runs whether the DAC plays in its place or not: a note keyed
+// under the DAC has moved on when the DAC stops, as on a chip that never
+// played the DAC.
+#[test]
+fn channel_6_runs_on_while_the_dac_plays_in_its_place() {
+    let note = |dac: bool| {
+        let mut ym = Ym2612::new(7_670_454, 44_100);
+        write(&mut ym, 1, 0xB2, 0x07); // channel 6, algorithm 7
+        write(&mut ym, 1, 0x4E, 0x00); // slot 4: total level 0
+        write(&mut ym, 1, 0x5E, 0x14); // attack rate 20
+        write(&mut ym, 1, 0xA6, 0x22);
+        write(&mut ym, 1, 0xA2, 0x69);
+        if dac {
+            write(&mut ym, 0, 0x2B, 0x80);
+        }
+        write(&mut ym, 0, 0x28, 0x86); // slot 4 of channel 6 on
+        ym.clock(300 * CLOCKS_PER_SAMPLE);
+        write(&mut ym, 0, 0x2B, 0x00);
+        ym.clock(10 * CLOCKS_PER_SAMPLE);
+        ym.catch_up();
+        let op = ym.channel(5).unwrap().operator(3);
+        (op.envelope().get_level(), op.get_output())
+    };
+    let under_the_dac = note(true);
+    assert!(under_the_dac.0 < 1023, "the attack went on");
+    assert_eq!(under_the_dac, note(false));
+}
+
+// The DAC's value has nine bits: `$2A` gives the top eight, `$2C` bit 3 the
+// ninth, its lowest (Nuked-OPN2's reading of the die).
+#[test]
+fn the_dac_takes_its_ninth_bit_from_2c() {
+    let mut ym = Ym2612::new(7_670_454, 44_100);
+    ym.set_dac_model(FmDacModel::Integrated);
+    write(&mut ym, 0, 0x2B, 0x80);
+    write(&mut ym, 0, 0x2A, 0x80); // the middle: 0
+    ym.clock(CLOCKS_PER_SAMPLE);
+    ym.catch_up();
+    assert_eq!(ym.channel_outputs[5], (0.0, 0.0));
+    write(&mut ym, 0, 0x2C, 0x08);
+    ym.clock(CLOCKS_PER_SAMPLE);
+    ym.catch_up();
+    let step = 32.0 / 8192.0; // one step of nine bits
+    assert_eq!(ym.channel_outputs[5], (step, step));
+    assert!(ym.register_image().contains(&(0x2C, 0x08)));
+    write(&mut ym, 0, 0x2C, 0x00);
+    ym.clock(CLOCKS_PER_SAMPLE);
+    ym.catch_up();
+    assert_eq!(ym.channel_outputs[5], (0.0, 0.0));
 }
 
 #[test]
@@ -1403,7 +1526,7 @@ fn an_older_state_saved_before_its_csm_key_off_loads_keyed_off() {
 #[test]
 fn an_ic_reset_ends_the_notes_sounding() {
     let mut ym = Ym2612::new(7_670_453, 44_100);
-    write(&mut ym, 1, 0x28, 0xF6); // channel 6 on
+    write(&mut ym, 0, 0x28, 0xF6); // channel 6 on: $28 is part 0's
     ym.set_sound_log(KEYS);
     ym.clock(10);
     ym.ic_reset();

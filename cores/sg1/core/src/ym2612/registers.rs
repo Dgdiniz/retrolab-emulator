@@ -43,6 +43,10 @@ impl Ym2612 {
     /// * `value` - Value to write (8-bit)
     pub fn write_register(&mut self, part: u8, register: u8, value: u8) {
         match register {
+            // The mode registers are part 0's alone: in part 1 the chip
+            // takes no write to them (Nuked-OPN2's reading of the die).
+            0x21..=0x2C if part != 0 => {}
+
             // Global registers (part 0 only)
             0x22 => {
                 // LFO control
@@ -144,7 +148,17 @@ impl Ym2612 {
                 self.dac_enabled = (value & 0x80) != 0;
             }
 
-            // Per-channel/operator registers
+            0x2C => {
+                // A test register: its bit 3 is the DAC value's ninth bit,
+                // its lowest. Its other bits test the chip and are not
+                // taken.
+                self.dac_low_bit = value & 0x08 != 0;
+            }
+
+            // Per-channel/operator registers. An address whose low bits are
+            // 3 names no slot or channel: the chip takes no write there
+            // (Nuked-OPN2's reading of the die; ymfm returns early for it).
+            0x30..=0xB6 if register & 0x03 == 0x03 => {}
             0x30..=0xB6 => {
                 let channel_idx = self.get_channel_index(part, register);
 
@@ -163,7 +177,8 @@ impl Ym2612 {
     /// (part 1's in the high byte) and a value, in an order a chip written
     /// with them in turn takes back the same state: the LFO, the timers'
     /// periods, channel 3's mode with the timers' run and flag bits, the
-    /// DAC's switch and value, each channel's operators in register-slot
+    /// DAC's switch and value (and its ninth bit, where set), each
+    /// channel's operators in register-slot
     /// order (detune and multiple, total level, rate scaling and attack, AM
     /// and decay, sustain rate, sustain level and release, SSG-EG), the
     /// frequencies (block and high bits before the low byte), channel 3's
@@ -189,6 +204,9 @@ impl Ym2612 {
         put(0, 0x27, self.ch3_mode | self.timers.control() & 0x0F);
         put(0, 0x2B, u8::from(self.dac_enabled) << 7);
         put(0, 0x2A, (self.dac_value + 128) as u8);
+        if self.dac_low_bit {
+            put(0, 0x2C, 0x08);
+        }
         let places = |channel: usize| ((channel / 3) as u16, (channel % 3) as u8);
         for (channel, state) in self.channels.iter().enumerate() {
             let (part, low) = places(channel);

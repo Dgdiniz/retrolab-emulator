@@ -849,6 +849,8 @@ pub struct Ym2612Internals {
     /// the chip computes before slot 2 hear (the one-sample memory between
     /// operators); 0 where none sounded.
     pub slot2_outputs: [i16; 6],
+    /// The DAC value's ninth bit, its lowest (`$2C` bit 3).
+    pub dac_low_bit: bool,
 }
 
 /// The PSG's part of [`GenesisExtension`] as its first version laid it

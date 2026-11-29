@@ -102,6 +102,11 @@ pub struct Ym2612 {
     /// DAC value (9-bit signed)
     dac_value: i16,
 
+    /// The DAC's ninth bit, its lowest: `$2C` bit 3 (a test register's bit,
+    /// which the chip takes as the DAC value's lowest, `$2A` giving the
+    /// other eight). Machine state: a savestate's extension holds it.
+    dac_low_bit: bool,
+
     /// The input clocks received since the chip's last sample, which the
     /// next samples take, 144 a sample. Machine state.
     unsampled: u32,
@@ -289,6 +294,7 @@ impl Ym2612 {
             timers: Timers::new(),
             dac_enabled: false,
             dac_value: 0,
+            dac_low_bit: false,
             unsampled: 0,
             position: 0,
             output: Vec::with_capacity(2048),
@@ -541,6 +547,7 @@ impl Ym2612 {
         self.timers.reset();
         self.dac_enabled = false;
         self.dac_value = 0;
+        self.dac_low_bit = false;
         self.unsampled = 0;
         self.timer_accumulator = 0.0;
         self.address_latch_part0 = 0;
@@ -598,6 +605,7 @@ impl Ym2612 {
         self.timers.reset();
         self.dac_enabled = false;
         self.dac_value = 0;
+        self.dac_low_bit = false;
         self.dac_start_value = 0;
         self.timer_accumulator = 0.0;
         self.ch3_mode = 0;
