@@ -21,12 +21,14 @@ use retro_core::cpu::Addressable;
 /// The Z80's cycles each of its reads or writes through the bank window
 /// waits while the 68000's bus is taken from the 68000 and given back:
 /// about 3.3 on average on the consoles measured (2 to 5), a little under
-/// 3 on the last model; the Z80 waits whole cycles.
+/// 3 on the last model; the Z80 waits whole cycles. An access at the VDP's
+/// window, 0x7F00-0x7F1F, goes through the same bus arbiter onto the
+/// 68000's bus and costs the same (no count of its own was published).
 pub const BANK_WAIT_CYCLES: u32 = 3;
 
 /// The 68000's cycles each read or write the Z80 makes through the bank
-/// window holds the 68000 off its bus: about 11 on average (9 to 11
-/// measured).
+/// window, or at the VDP's window, holds the 68000 off its bus: about 11
+/// on average (9 to 11 measured).
 pub const BANK_HOLD_CYCLES: u32 = 11;
 
 /// The bits of the bank register the bank window uses: bits 23 to 15 of
@@ -68,8 +70,9 @@ pub struct Z80Bus<'a> {
     cartridge: Option<&'a mut GenesisCartridge>,
     /// Genesis memory (includes Z80 RAM and 68K work RAM for bank reads)
     memory: &'a mut GenesisMemory,
-    /// The reads and writes made through the bank window since the last
-    /// take: each costs the Z80 a wait and the 68000 its bus.
+    /// The reads and writes made on the 68000's bus since the last take,
+    /// through the bank window or at the VDP's window: each costs the Z80 a
+    /// wait and the 68000 its bus.
     bank_accesses: u32,
 }
 
@@ -95,8 +98,9 @@ impl<'a> Z80Bus<'a> {
         }
     }
 
-    /// The reads and writes made through the bank window since the last
-    /// take, the count starting again.
+    /// The reads and writes made on the 68000's bus, through the bank
+    /// window or at the VDP's window, since the last take, the count
+    /// starting again.
     pub fn take_bank_accesses(&mut self) -> u32 {
         std::mem::take(&mut self.bank_accesses)
     }
@@ -257,11 +261,23 @@ impl<'a> Addressable for Z80Bus<'a> {
             // Bank register (write-only, reads return 0xFF)
             0x6000..=0x60FF => 0xFF,
 
-            // The VDP's data, control and HV counter ports, read as the
-            // 68000's byte reads read them (Charles MacDonald's hardware
-            // notes: the Z80's access to the VDP has the same results). The
-            // PSG is write-only, and nothing else up to 0x7FFF answers.
-            0x7F00..=0x7F0F => self.vdp.read(addr),
+            // The VDP's window: an access goes through the bus arbiter onto
+            // the 68000's bus, as one through the bank window does (the bus
+            // arbitration documented with the Exodus emulator maps the
+            // window there, and Mask of Destiny describes the arbiter
+            // taking the 68000's bus for it). The data, control and HV
+            // counter ports read as the 68000's byte reads read them
+            // (Charles MacDonald's hardware notes: the Z80's access to the
+            // VDP has the same results); the PSG is write-only, and
+            // nothing else up to 0x7FFF answers.
+            0x7F00..=0x7F1F => {
+                self.bank_accesses += 1;
+                if addr & 0x1F < 0x10 {
+                    self.vdp.read(addr)
+                } else {
+                    0xFF
+                }
+            }
 
             // 68K address space via bank window
             0x8000..=0xFFFF => self.read_banked(addr),
@@ -287,17 +303,22 @@ impl<'a> Addressable for Z80Bus<'a> {
                 shift_bank_register(self.bank_register, self.bank_bit_count, value);
             }
 
-            // The VDP's data and control ports, written as the 68000's byte
-            // writes write them (Charles MacDonald's hardware notes). A
-            // write to the HV counter, 0x7F08-0x7F0F, locks the console up,
-            // and does nothing here.
-            0x7F00..=0x7F07 => self.write_vdp(addr, value),
-
-            // The PSG, at the odd addresses 0x7F11-0x7F17 only: a write to
-            // an even one has no effect, 0x7F18-0x7F1F hold nothing, and a
-            // write to 0x7F20-0x7FFF, which locks the console up, does
-            // nothing here.
-            0x7F11 | 0x7F13 | 0x7F15 | 0x7F17 => self.psg.write(value),
+            // The VDP's window, on the 68000's bus as for a read. The data
+            // and control ports are written as the 68000's byte writes
+            // write them (Charles MacDonald's hardware notes); a write to
+            // the HV counter, 0x7F08-0x7F0F, locks the console up, and does
+            // nothing here. The PSG answers at the odd addresses
+            // 0x7F11-0x7F17 only: a write to an even one has no effect, and
+            // 0x7F18-0x7F1F hold nothing. A write to 0x7F20-0x7FFF, which
+            // locks the console up, does nothing here.
+            0x7F00..=0x7F1F => {
+                self.bank_accesses += 1;
+                match addr & 0x1F {
+                    0x00..=0x07 => self.write_vdp(addr, value),
+                    0x11 | 0x13 | 0x15 | 0x17 => self.psg.write(value),
+                    _ => {}
+                }
+            }
 
             // 68K address space via bank window
             0x8000..=0xFFFF => self.write_banked(addr, value),
@@ -530,6 +551,36 @@ mod tests {
         }
         assert!(!vdp.is_dma_pending(), "the transfer ran");
         assert_eq!(&vdp.get_vram()[..2], &[0x12, 0x34]);
+    }
+
+    /// Every read and write at the VDP's window, 0x7F00-0x7F1F, goes on the
+    /// 68000's bus as one through the bank window does, and waits and holds
+    /// as one; 0x7F20-0x7FFF, where the console locks up, is no access.
+    #[test]
+    fn the_vdp_s_window_goes_on_the_68000_s_bus() {
+        let mut psg = Psg::new(3_579_545, 44100);
+        let mut ym2612 = Ym2612::new(7_670_454, 44100);
+        let mut bank_reg = 0u32;
+        let mut bank_cnt = 0u8;
+        let mut memory = GenesisMemory::new();
+        let mut vdp = Vdp::new();
+        let mut bus = create_test_bus(
+            &mut psg,
+            &mut ym2612,
+            &mut vdp,
+            &mut bank_reg,
+            &mut bank_cnt,
+            &mut memory,
+        );
+        bus.write(0x7F11, 0x9F);
+        bus.write(0x7F18, 0x00);
+        bus.read(0x7F08);
+        bus.read(0x7F1F);
+        assert_eq!(bus.take_bank_accesses(), 4, "each access in the window");
+        bus.write(0x7F20, 0x00);
+        bus.read(0x7FFF);
+        bus.write(0x4000, 0x22);
+        assert_eq!(bus.take_bank_accesses(), 0, "none outside it");
     }
 
     /// The bank window uses the bank register's last nine writes: one write

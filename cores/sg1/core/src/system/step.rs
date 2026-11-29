@@ -20,9 +20,10 @@ impl GenesisEmulator {
     /// runs ahead of the present by the instruction's cycles, which its
     /// clock keeps as its lead, so the frame's steps pay them back when it
     /// goes on. The YM2612 keeps up with the Z80; the PSG keeps to the
-    /// master clock. A read or write through the bank window waits as in a
-    /// frame, for the end of a transfer that holds the 68000's bus too; the
-    /// 68000, which the host holds still, loses nothing to it.
+    /// master clock. A read or write on the 68000's bus, through the bank
+    /// window or at the VDP's window, waits as in a frame, for the end of a
+    /// transfer that holds that bus too; the 68000, which the host holds
+    /// still, loses nothing to it.
     pub(super) fn step_z80(&mut self) -> StepResult {
         self.release_z80_reset();
 
@@ -448,8 +449,9 @@ impl GenesisEmulator {
     /// interrupt line, its trace while it is traced, its coverage, and the
     /// YM2612 brought along to its place. The Z80's work after a 68000
     /// instruction and at a line's start and end. Each read or write it
-    /// makes through the bank window waits for the 68000's bus, and holds
-    /// the 68000 off it: that time passes on the master clock once the
+    /// makes on the 68000's bus, through the bank window or at the VDP's
+    /// window, waits for that bus, and holds the 68000 off it: that time
+    /// passes on the master clock once the
     /// Z80 has run, the 68000 running none of it. While a transfer from
     /// 68000 memory holds that bus, the access waits for the transfer's
     /// end, and the Z80 runs nothing more before it ([`Self::transfer_wait`]).
@@ -497,7 +499,7 @@ impl GenesisEmulator {
                     .record_coverage(SOUND_CPU, u32::from(self.z80.pc));
                 let zc = self.z80.step(&mut z80_bus);
                 // The reads and writes the instruction (and an interrupt
-                // it took) made through the bank window.
+                // it took) made on the 68000's bus.
                 let banked = z80_bus.take_bank_accesses();
                 let zc = zc + banked * BANK_WAIT_CYCLES;
                 held += banked * BANK_HOLD_CYCLES;
