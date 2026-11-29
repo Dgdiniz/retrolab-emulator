@@ -428,7 +428,9 @@ const RECORDED: &[(&str, &str)] = &[
     ("frame 60: parts", "cpu68k=0cc0c7e4121110fe z80=d833438a3ed05bdb vdp=a0e86f1e16e58e83 psg=8df850b6feb55735 ym2612=2aa00096ff8f6aad io=5ccb29e732035f28 bus=93dce42ef61c1e7c timing=c8e9547137799345 ram=48632110ad257b4c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000003c"),
     ("frame 300: state hash", "cb07fdf92045f642"),
     ("frame 300: parts", "cpu68k=62884b7c10d28f84 z80=d833438a3ed05bdb vdp=7ef7614cd4cafe58 psg=21ecffc4b7475dc2 ym2612=a9f64b3902e10a26 io=042a3110292eaa1d bus=55e7561ce03d8a3a timing=97f881ccbb702d8e ram=d9ad915fdcd57c38 z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000012c"),
-    ("the envelope", "envelope 1 | core sg1 | version 3 | rom hash 5bdbda6d2a59f3d8650fdf88c75783d2d48f0468d10570953ffcbeb2cc24105b | payload version 3 | title \"MACHINE BASELINE\""),
+    // A savestate holds no wall clock, and its payload's metadata no title:
+    // the envelope names the ROM.
+    ("the envelope", "envelope 1 | core sg1 | version 3 | rom hash 5bdbda6d2a59f3d8650fdf88c75783d2d48f0468d10570953ffcbeb2cc24105b | payload version 3 | title \"\""),
     ("load: envelope", "Ok | the saved machine's state: true"),
     ("load: legacy", "Ok | the saved machine's state: true"),
     ("load: legacy, another game", "OtherRom { state_rom: \"ANOTHER GAME\", loaded_rom: \"MACHINE BASELINE\" } | ROM hash mismatch: savestate is for 'ANOTHER GAME' but loaded ROM is 'MACHINE BASELINE'"),

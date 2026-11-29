@@ -42,7 +42,11 @@ pub struct SystemSaveState {
     pub screenshot: Option<Vec<u8>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// Kept so the layout stays readable: a state this build saves leaves every
+/// field empty, holding no wall clock, title or hash (the envelope names the
+/// ROM). The form before the envelope named its ROM here, its title and
+/// hash, which a load of that form still checks.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SaveStateMetadata {
     pub game_title: String,
     pub rom_hash: String,
@@ -817,18 +821,6 @@ pub struct GenesisFrameState {
     pub stopped_step: Option<u32>,
     /// The buttons each pad held when the frame started.
     pub input: [u32; 2],
-}
-
-impl SaveStateMetadata {
-    pub fn now(game_title: String, rom_hash: String, slot: u8) -> Self {
-        Self {
-            game_title,
-            rom_hash,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            slot,
-            emulator_version: env!("CARGO_PKG_VERSION").to_string(),
-        }
-    }
 }
 
 /*

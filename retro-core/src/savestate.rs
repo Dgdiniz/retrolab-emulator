@@ -86,8 +86,9 @@ pub struct SaveStateEnvelope<T> {
     /// integrity check (see [`open`]).
     pub rom_hash: String,
 
-    /// Unix timestamp (seconds since epoch) at capture time. Set by
-    /// the host; the envelope only persists it.
+    /// Kept so the format stays readable: 0 in every state this build
+    /// saves, which holds no wall clock. An older build's state may hold
+    /// the seconds since 1970 it was saved at, which nothing reads.
     pub created_at: u64,
 
     /// The core-specific snapshot payload.
@@ -231,12 +232,13 @@ pub struct RomIdentity<'a> {
     pub title: &'a str,
 }
 
-/// What a payload is built for.
+/// What a payload is built for. Both hold the machine's state alone, and
+/// every console builds the same payload for either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadUse {
-    /// A savestate: the console may stamp the time and the title.
+    /// A savestate.
     Savestate,
-    /// The state hash: nothing but the machine's state.
+    /// The state hash.
     StateHash,
 }
 

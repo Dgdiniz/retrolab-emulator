@@ -18,7 +18,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 bincode = "1.3"
-chrono = { version = "0.4", features = ["serde"] }
 zstd = "0.13"  # Compression for save states
 sha2 = "0.10"  # Canonical ROM digest for cartridge manifests
 

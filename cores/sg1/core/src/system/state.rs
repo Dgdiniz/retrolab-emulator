@@ -266,14 +266,9 @@ impl GenesisEmulator {
 
     /// Build the full machine snapshot shared by [`EmulatorCore::save_state`]
     /// (which wraps it in the cross-core envelope) and
-    /// [`EmulatorCore::state_hash`] (which hashes it). `metadata` is supplied
-    /// by the caller so a save can stamp the wall clock via
-    /// `SaveStateMetadata::now` while the hash passes a canonical
-    /// timestamp-free value.
-    pub(super) fn build_save_state(
-        &self,
-        metadata: crate::savestate::SaveStateMetadata,
-    ) -> crate::savestate::SystemSaveState {
+    /// [`EmulatorCore::state_hash`] (which hashes it): the machine's state
+    /// alone, its metadata empty, so two machines alike give the same one.
+    pub(super) fn build_save_state(&self) -> crate::savestate::SystemSaveState {
         use crate::savestate::*;
 
         // Composable cartridge state: the battery-SRAM image plus each
@@ -287,7 +282,7 @@ impl GenesisEmulator {
 
         SystemSaveState {
             version: SAVE_STATE_VERSION,
-            metadata,
+            metadata: SaveStateMetadata::default(),
             cpu68k: self.cpu.to_savestate(),
             z80: self.z80.to_savestate(),
             vdp: self.bus.vdp().to_savestate(),

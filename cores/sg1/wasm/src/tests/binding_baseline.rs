@@ -21,8 +21,7 @@
 //! characters, its length and the FNV-1a hash of the whole.
 //!
 //! What changes from one run to the next is held by its form: the build id,
-//! which names the commit, the framebuffer's address, and the time a
-//! savestate is stamped with.
+//! which names the commit, and the framebuffer's address.
 
 use js_sys::{Array, Map, Object, Reflect};
 use retro_core::hash::fnv1a64;
@@ -363,7 +362,7 @@ after three frames => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHash
 after reset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after hardReset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after powerOnReset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
-saveState => {core: "sg1", coreVersion: 3, envelope: 1, rom: "06c4e9786233bc19f9daf61e7f91dcb5b84bc4819c0830fa273261741757896a", stamped: true, type: "Uint8Array"}
+saveState => {core: "sg1", coreVersion: 3, envelope: 1, rom: "06c4e9786233bc19f9daf61e7f91dcb5b84bc4819c0830fa273261741757896a", stamped: false, type: "Uint8Array"}
 after saveState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
 loadState => undefined
 after loadState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}

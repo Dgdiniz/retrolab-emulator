@@ -639,31 +639,14 @@ impl EmulatorCore for GenesisEmulator {
         })
     }
 
-    /// The machine's payload: a savestate's stamped with the wall clock,
-    /// the game's title and its hash; the state hash's with neither.
+    /// The machine's payload, the same for a savestate and the state hash:
+    /// its metadata empty, no wall clock, no title, no hash (the envelope
+    /// names the ROM).
     fn savestate_payload(
         &self,
-        purpose: retro_core::savestate::PayloadUse,
+        _purpose: retro_core::savestate::PayloadUse,
     ) -> crate::savestate::SystemSaveState {
-        use crate::savestate::SaveStateMetadata;
-        let metadata = match purpose {
-            retro_core::savestate::PayloadUse::Savestate => {
-                let (title, hash) = self
-                    .bus
-                    .cartridge()
-                    .map(|c| (c.info().title.clone(), c.info().rom_hash.clone()))
-                    .unwrap_or_default();
-                SaveStateMetadata::now(title, hash, 0)
-            }
-            retro_core::savestate::PayloadUse::StateHash => SaveStateMetadata {
-                game_title: String::new(),
-                rom_hash: String::new(),
-                timestamp: String::new(),
-                slot: 0,
-                emulator_version: String::new(),
-            },
-        };
-        self.build_save_state(metadata)
+        self.build_save_state()
     }
 
     fn savestate_extension(&self) -> crate::savestate::GenesisExtension {
@@ -679,12 +662,6 @@ impl EmulatorCore for GenesisEmulator {
         self.restore_payload(payload);
         self.restore_extension(extension);
         self.resume_sound_log();
-    }
-
-    /// The wall clock, in seconds since 1970: the envelope's twin of the
-    /// payload's RFC 3339 stamp, for tools that do not parse one.
-    fn savestate_created_at(&self) -> u64 {
-        chrono::Utc::now().timestamp().max(0) as u64
     }
 
     /// The frame held at the capture boundary, finished on the play tier

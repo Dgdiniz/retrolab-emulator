@@ -22,14 +22,18 @@ fn rom_titled(title: &str) -> Vec<u8> {
 }
 
 /// A state of `rom` after one frame, in the form before the envelope: the
-/// payload of a sealed save, written again without it.
+/// payload of a sealed save, written again without it, its metadata naming
+/// the ROM by title and hash as that form's writer named it.
 fn legacy_state(rom: &[u8]) -> (Vec<u8>, u64) {
     let mut a = GenesisEmulator::new();
     a.load_rom(rom).unwrap();
     a.run_frame();
-    let envelope =
+    let mut envelope =
         retro_core::savestate::deserialize_compressed::<SystemSaveState>(&a.save_state())
             .expect("the sealed state opens");
+    let identity = a.rom_identity().expect("a ROM is loaded");
+    envelope.payload.metadata.game_title = identity.title.to_string();
+    envelope.payload.metadata.rom_hash = identity.sha256.to_string();
     let bytes = serialize_and_compress(&envelope.payload, 3).expect("the old writer writes");
     assert!(
         !retro_core::savestate::has_magic(&bytes),

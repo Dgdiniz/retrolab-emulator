@@ -31,7 +31,8 @@ use crate::capture::{CaptureCore, CaptureRecording};
 use crate::frame::DebugMachine;
 use crate::golden::GoldenConsole;
 use crate::savestate::{
-    deserialize_compressed, serialize_compressed, LoadStateError, RomCheck, SavestatePayload,
+    deserialize_compressed, read_header, serialize_compressed, LoadStateError, RomCheck,
+    SavestatePayload,
 };
 use crate::types::{
     AccessFlags, Breakpoint, BreakpointType, ExecutionMode, InputState, MemoryRegion,
@@ -84,6 +85,7 @@ macro_rules! emulator_conformance_tests {
             a_new_machine_starts_with_its_sound_off,
             the_sound_switch_moves_no_state_hash,
             a_load_keeps_the_host_s_sound_switch,
+            a_savestate_holds_no_wall_clock,
             discarding_pending_audio_leaves_the_state,
             a_resimulation_burst_queues_no_old_audio,
             state_hash_parts_name_the_difference,
@@ -448,6 +450,24 @@ pub fn a_load_keeps_the_host_s_sound_switch<E: EmulatorCore>(m: &MachineUnderTes
     assert!(
         !silent.is_audio_enabled(),
         "a state saved with the sound on turned the sound on"
+    );
+}
+
+/// A savestate holds no wall clock: two machines that ran the same frames,
+/// one with its sound off, save the same bytes, and the envelope's time is
+/// 0.
+pub fn a_savestate_holds_no_wall_clock<E: EmulatorCore>(m: &MachineUnderTest<E>) {
+    let mut a = (m.build)();
+    let mut b = (m.build)();
+    run(m, &mut a, 0, 30);
+    run(m, &mut b, 0, 30);
+    b.set_audio_enabled(false);
+    let saved = a.save_state();
+    let header = read_header(&saved).expect("the save has a header");
+    assert_eq!(header.created_at, 0, "the envelope holds a time");
+    assert!(
+        saved == b.save_state(),
+        "two machines alike saved different bytes"
     );
 }
 

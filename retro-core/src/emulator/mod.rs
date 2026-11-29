@@ -50,8 +50,9 @@ pub trait EmulatorCore {
     /// none.
     fn rom_identity(&self) -> Option<RomIdentity<'_>>;
 
-    /// The machine as a payload. [`PayloadUse::StateHash`] leaves out what
-    /// is not machine state (a time stamped, a title).
+    /// The machine as a payload: its state alone, the same for a
+    /// savestate and for the state hash (no time, no title; the envelope
+    /// names the ROM), whichever [`PayloadUse`] asks.
     ///
     /// A host's setting whose field the payload's layout keeps (the sound
     /// switch, the CPU the debugger shows) is written there as a constant
@@ -69,11 +70,6 @@ pub trait EmulatorCore {
     /// region the state's, the host's settings as they were.
     fn restore_savestate(&mut self, payload: Self::Savestate, extension: ExtensionOf<Self>);
 
-    /// The envelope's `created_at`: 0 unless the console stamps a clock.
-    fn savestate_created_at(&self) -> u64 {
-        0
-    }
-
     /// Finish a frame held where a savestate cannot hold it (the frame
     /// driver's `finish_held_frame`); returns whether there was one.
     fn finish_held_frame(&mut self) -> bool {
@@ -81,7 +77,9 @@ pub trait EmulatorCore {
     }
 
     /// The machine sealed where it stands, after a held frame is finished;
-    /// no bytes if it cannot be sealed.
+    /// no bytes if it cannot be sealed. A savestate holds no wall clock:
+    /// its envelope's `created_at` is 0, so two machines alike save the
+    /// same bytes.
     fn save_state(&mut self) -> Vec<u8> {
         self.finish_held_frame();
         let payload = self.savestate_payload(PayloadUse::Savestate);
@@ -90,9 +88,7 @@ pub trait EmulatorCore {
             .rom_identity()
             .map(|rom| rom.sha256.to_string())
             .unwrap_or_default();
-        payload
-            .seal(&extension, &rom_sha256, self.savestate_created_at())
-            .unwrap_or_default()
+        payload.seal(&extension, &rom_sha256, 0).unwrap_or_default()
     }
 
     /// Open a state and make the machine its: another core's, a newer
