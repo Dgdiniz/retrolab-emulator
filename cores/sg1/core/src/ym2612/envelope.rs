@@ -331,8 +331,8 @@ impl EnvelopeGenerator {
     }
 
     /// Attack phase - level decreases (volume increases)
-    /// Uses exponential curve: step proportional to current level
-    /// This produces the characteristic fast-then-slow attack curve
+    /// Each step falls by a share of the level, so the attack is fast far
+    /// from full volume and slows as it comes near.
     fn clock_attack(&mut self) {
         if self.attack_rate == 0 {
             return; // AR=0 means infinitely slow attack
@@ -353,11 +353,11 @@ impl EnvelopeGenerator {
             // Maximum rate: instant attack
             self.level = 0;
         } else if self.level > 0 {
-            // Exponential attack: step is proportional to current level
-            // Hardware formula approximation: level -= (level * inc) >> 4
-            // This gives fast decay when far from 0, slowing as it approaches
-            let step = ((self.level as u32) * inc) >> 4;
-            self.level = self.level.saturating_sub(step.max(1) as u16);
+            // The chip adds the level's complement times the increment, a
+            // sixteenth of it rounded down: the level falls by
+            // (level + 1) x inc / 16 rounded up (Nuked-OPN2 and ymfm agree).
+            let step = ((!i32::from(self.level)) * inc as i32) >> 4;
+            self.level = (i32::from(self.level) + step).max(0) as u16;
         }
 
         if self.level == 0 {
@@ -791,6 +791,29 @@ mod tests {
             eg.clock();
         }
         assert_eq!(eg.level, 64 + 96);
+    }
+
+    /// The attack's step at each increment: the level falls by
+    /// (level + 1) x inc / 16 rounded up, from every level.
+    #[test]
+    fn the_attack_falls_by_the_chip_s_step() {
+        // AR 24, 26, 28 and 30 with no key scaling are rates 48, 52, 56 and
+        // 60, which step on every clock by 1, 2, 4 and 8.
+        for (attack_rate, increment) in [(24, 1), (26, 2), (28, 4), (30, 8)] {
+            for level in 1..1024u16 {
+                let mut eg = EnvelopeGenerator::new();
+                eg.attack_rate = attack_rate;
+                eg.state = EnvelopeState::Attack;
+                eg.level = level;
+                eg.clock_at(1);
+                let fall = ((u32::from(level) + 1) * increment).div_ceil(16);
+                assert_eq!(
+                    u32::from(eg.level),
+                    u32::from(level) - fall,
+                    "AR {attack_rate}, level {level}"
+                );
+            }
+        }
     }
 
     /// A key-on leaves the envelope clock's count where it stands: a note's
