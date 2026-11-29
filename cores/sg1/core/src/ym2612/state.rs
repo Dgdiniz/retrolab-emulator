@@ -74,7 +74,9 @@ impl Ym2612 {
             ch3_mode: self.ch3_mode,
             ch3_fnum: self.ch3_fnum,
             ch3_block: self.ch3_block,
-            csm_key_state: self.csm_key_state,
+            // Where an older build kept its CSM key-on's key-off for the
+            // timer's next tick; a CSM key-on is now the sample's.
+            csm_key_state: 0,
             address_latch_part0: self.address_latch_part0,
             address_latch_part1: self.address_latch_part1,
             eg_accumulator: self.eg_samples as f32,
@@ -119,7 +121,8 @@ impl Ym2612 {
         self.ch3_mode = s.ch3_mode;
         self.ch3_fnum = s.ch3_fnum;
         self.ch3_block = s.ch3_block;
-        self.csm_key_state = s.csm_key_state;
+        self.csm_key_ons.clear();
+        self.csm_keyed = false;
         self.address_latch_part0 = s.address_latch_part0;
         self.address_latch_part1 = s.address_latch_part1;
         self.eg_samples = (s.eg_accumulator.max(0.0) as u32).min(SAMPLES_PER_ENVELOPE_STEP - 1);
@@ -127,6 +130,16 @@ impl Ym2612 {
         self.busy_end_cycle = s.busy_end_cycle;
         self.current_cpu_cycle = s.current_cpu_cycle;
         self.timers.from_savestate(&s.timer);
+        // In the CSM mode channel 3's total levels are no attenuation of
+        // its output: worked out from `$27`, which the layout holds. An
+        // older build keyed channel 3's operators on at a CSM key-on and off
+        // at the timer's next tick (`csm_key_state`'s bit 0 the key-off
+        // still to come): a state it saved between the two keys them off,
+        // as its next tick would have.
+        self.channels[2].set_csm_mode(self.timers.is_csm_mode());
+        if s.csm_key_state & 0x01 != 0 {
+            self.channels[2].key_off_all();
+        }
         self.restart_output();
         self.align_stems();
     }
@@ -151,7 +164,8 @@ impl Ym2612 {
 
     /// What the chip holds between two of its samples that neither a
     /// register nor the layout shows: the keys its envelopes have still to
-    /// take, and each channel's slot 1 key still to latch.
+    /// take, each channel's slot 1 key still to latch, and the CSM key-ons
+    /// still to be taken.
     pub fn internals(&self) -> Ym2612Internals {
         Ym2612Internals {
             untaken_keys: std::array::from_fn(|channel| {
@@ -165,6 +179,7 @@ impl Ym2612 {
             slot1_late_keys: std::array::from_fn(|channel| {
                 self.channels[channel].operator(0).late_key_pending()
             }),
+            csm_key_ons: self.csm_key_ons.iter().copied().collect(),
         }
     }
 
@@ -182,5 +197,6 @@ impl Ym2612 {
                 .operator_mut(0)
                 .set_late_key_pending(internals.slot1_late_keys[channel]);
         }
+        self.csm_key_ons = internals.csm_key_ons.iter().copied().collect();
     }
 }

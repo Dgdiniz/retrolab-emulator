@@ -1169,28 +1169,155 @@ fn the_instrument_is_the_patch_less_its_loudness_and_stereo() {
     assert_ne!(ym.instrument(0), plain, "a modulator's level is timbre");
 }
 
+// In the CSM mode a start of timer A keys channel 3 on for the sample it
+// falls in, as each overflow does, and the sample after keys it off again
+// (Nuked-OPN2's reading of the die): the log takes the keys down at the
+// samples that take them.
 #[test]
-fn csm_keys_channel_3_on_and_off_on_the_timer() {
+fn csm_keys_channel_3_on_for_the_sample_timer_a_overflows_in() {
     let mut ym = Ym2612::new(7_670_453, 44_100);
-    write(&mut ym, 0, 0x24, 0xFF); // timer A: 1024 - 1023 = 1 tick
-    write(&mut ym, 0, 0x25, 0x03);
-    write(&mut ym, 0, 0x27, 0x85); // CSM, load and enable timer A
+    write(&mut ym, 0, 0x24, 0xFF); // timer A: 1024 - 1021 = 3 ticks
+    write(&mut ym, 0, 0x25, 0x01);
     ym.set_sound_log(KEYS);
-    ym.clock(100);
-    ym.clock(200);
-    // Each tick overflows the timer: the first keys channel 3 on, the next
-    // keys it off (the key-on a tick before) and on again.
+    write(&mut ym, 0, 0x27, 0x85); // CSM, load and enable timer A
+    ym.clock(6 * CLOCKS_PER_SAMPLE);
+    ym.catch_up();
+    // The start keys the first sample, the overflows the third and sixth.
     let log = ym.take_sound_log();
-    assert_eq!(log.len(), 3, "{log:?}");
-    assert!(matches!(
-        log[0],
-        (144, SoundEvent::KeyOn { channel: 2, .. })
-    ));
+    assert_eq!(log.len(), 5, "{log:?}");
+    for (index, clock) in [(0, 144), (2, 432), (4, 864)] {
+        assert!(
+            matches!(log[index], (c, SoundEvent::KeyOn { channel: 2, .. }) if c == clock),
+            "{log:?}"
+        );
+    }
     assert_eq!(log[1], (288, SoundEvent::KeyOff { channel: 2 }));
-    assert!(matches!(
-        log[2],
-        (288, SoundEvent::KeyOn { channel: 2, .. })
-    ));
+    assert_eq!(log[3], (576, SoundEvent::KeyOff { channel: 2 }));
+}
+
+/// Channel 3 playing slot 4 alone (algorithm 7, the other slots never
+/// attack): an instant attack, total level 0x20, a high note.
+fn channel_3_slot_4(ym: &mut Ym2612) {
+    write(ym, 0, 0xB2, 0x07);
+    for slot in [0x00, 0x04, 0x08] {
+        write(ym, 0, 0x52 + slot, 0x00); // attack rate 0
+    }
+    write(ym, 0, 0x5E, 0x1F); // slot 4: attack rate 31
+    write(ym, 0, 0x4E, 0x20); // its total level
+    write(ym, 0, 0x8E, 0x0F); // its release rate 15
+    write(ym, 0, 0xA6, 0x3C);
+    write(ym, 0, 0xA2, 0x55);
+}
+
+// A CSM key-on starts the envelope at the total level instead of adding the
+// total level to the output, so its first samples sound as a note keyed by
+// `$28` does; and it keys the operators on for that sample alone, so the
+// note releases from the next.
+#[test]
+fn a_csm_key_on_starts_the_note_at_its_total_level_and_releases_it() {
+    let mut csm = Ym2612::new(7_670_453, 44_100);
+    channel_3_slot_4(&mut csm);
+    write(&mut csm, 0, 0x27, 0x81); // CSM, timer A started (TA 0)
+    let mut keyed = Ym2612::new(7_670_453, 44_100);
+    channel_3_slot_4(&mut keyed);
+    write(&mut keyed, 0, 0x28, 0x82); // slot 4 of channel 3 on
+    let mut outputs = Vec::new();
+    for _ in 0..40 {
+        for ym in [&mut csm, &mut keyed] {
+            ym.clock(CLOCKS_PER_SAMPLE);
+            ym.catch_up();
+        }
+        let output = |ym: &Ym2612| ym.channel(2).unwrap().operator(3).get_output();
+        outputs.push((output(&csm), output(&keyed)));
+    }
+    // Both keyed at the first sample, heard from the second; the CSM note's
+    // envelope steps from its release at the third.
+    assert_eq!(outputs[..3].iter().filter(|(a, b)| a != b).count(), 0);
+    assert!(outputs[1..3].iter().any(|&(a, _)| a != 0), "{outputs:?}");
+    let envelope = |ym: &Ym2612| ym.channel(2).unwrap().operator(3).envelope().get_state();
+    assert_eq!(envelope(&csm), EnvelopeState::Release);
+    assert_ne!(envelope(&keyed), EnvelopeState::Release);
+    let level = |ym: &Ym2612| ym.channel(2).unwrap().operator(3).envelope().get_level();
+    assert!(level(&csm) > 0x100, "the CSM note released");
+    assert_eq!(level(&keyed), 0, "the keyed note holds its level");
+}
+
+// The registers' keys outlast a CSM key-on: an operator `$28` keyed on
+// stays on after the CSM sample, the others release.
+#[test]
+fn the_registers_keys_outlast_a_csm_key_on() {
+    let mut ym = Ym2612::new(7_670_453, 44_100);
+    channel_3_slot_4(&mut ym);
+    for slot in [0x00, 0x04, 0x08] {
+        write(&mut ym, 0, 0x52 + slot, 0x1F); // every slot attacks at once
+    }
+    write(&mut ym, 0, 0x28, 0x82); // slot 4 of channel 3 on
+    write(&mut ym, 0, 0x27, 0x81); // CSM, timer A started (TA 0)
+    for _ in 0..3 {
+        ym.clock(CLOCKS_PER_SAMPLE);
+        ym.catch_up();
+    }
+    let state = |operator: usize| {
+        ym.channel(2)
+            .unwrap()
+            .operator(operator)
+            .envelope()
+            .get_state()
+    };
+    assert_ne!(state(3), EnvelopeState::Release, "slot 4, keyed by $28");
+    for operator in 0..3 {
+        // Released, and off once past 1008 (their total levels 127).
+        assert!(
+            matches!(state(operator), EnvelopeState::Release | EnvelopeState::Off),
+            "{operator}"
+        );
+    }
+}
+
+// A CSM key-on still to be taken at a save comes back with the extension's
+// internal state; without it (a state of an older build) none waits.
+#[test]
+fn a_csm_key_on_still_to_be_taken_comes_back_with_the_internal_state() {
+    let mut ym = Ym2612::new(7_670_453, 44_100);
+    channel_3_slot_4(&mut ym);
+    write(&mut ym, 0, 0x27, 0x81); // CSM, timer A started: a key-on waits
+    let state = ym.to_savestate();
+    let internals = ym.internals();
+    assert_eq!(internals.csm_key_ons, vec![0]);
+    let mut loaded = Ym2612::new(7_670_453, 44_100);
+    loaded.from_savestate(&state, 7_670_453);
+    loaded.restore_internals(&internals);
+    let mut older = Ym2612::new(7_670_453, 44_100);
+    older.from_savestate(&state, 7_670_453);
+    for _ in 0..8 {
+        for chip in [&mut ym, &mut loaded, &mut older] {
+            chip.clock(CLOCKS_PER_SAMPLE);
+            chip.catch_up();
+        }
+        let output = |ym: &Ym2612| ym.channel(2).unwrap().operator(3).get_output();
+        assert_eq!(output(&loaded), output(&ym));
+        assert_eq!(output(&older), 0, "no key-on waits");
+    }
+}
+
+// An older build keyed channel 3's operators on at a CSM key-on and off at
+// the timer's next tick: a state it saved between the two (its
+// `csm_key_state` holds the key-on) loads with them keyed off, as that tick
+// would have.
+#[test]
+fn an_older_state_saved_before_its_csm_key_off_loads_keyed_off() {
+    let mut ym = Ym2612::new(7_670_453, 44_100);
+    write(&mut ym, 0, 0x28, 0xF2); // channel 3's four slots on
+    ym.clock(2 * CLOCKS_PER_SAMPLE);
+    ym.catch_up(); // slot 1 takes its key a sample after the others
+    let mut state = ym.to_savestate();
+    assert_eq!(state.csm_key_state, 0, "a key-on is now the sample's");
+    let mut loaded = Ym2612::new(7_670_453, 44_100);
+    loaded.from_savestate(&state, 7_670_453);
+    assert!((0..4).all(|op| loaded.channel(2).unwrap().operator(op).is_key_on()));
+    state.csm_key_state = 0x01;
+    loaded.from_savestate(&state, 7_670_453);
+    assert!((0..4).all(|op| !loaded.channel(2).unwrap().operator(op).is_key_on()));
 }
 
 #[test]

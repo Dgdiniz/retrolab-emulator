@@ -624,7 +624,8 @@ pub struct GenesisExtension {
     /// sample.
     pub ym2612_output: Vec<(u64, crate::ym2612::YmLevels)>,
     /// What the YM2612 holds between two of its samples that no register
-    /// shows: the keys its operators have still to take.
+    /// shows: the keys its operators have still to take, and the like
+    /// ([`Ym2612Internals`]).
     pub ym2612_internals: Ym2612Internals,
 }
 
@@ -832,6 +833,11 @@ pub struct Ym2612Internals {
     /// latch, which it takes a sample after the other three slots: the
     /// opposite of the key its envelope holds.
     pub slot1_late_keys: [bool; 6],
+    /// The CSM key-ons still to be taken (channel 3 in the CSM mode, keyed
+    /// by timer A's overflow or start): the input clock each fell at, as the
+    /// YM2612's record times its samples; the sample made at or after one
+    /// keys the channel on for that sample alone. Empty when none waits.
+    pub csm_key_ons: Vec<u64>,
 }
 
 /// The PSG's part of [`GenesisExtension`] as its first version laid it

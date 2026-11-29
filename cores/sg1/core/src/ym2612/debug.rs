@@ -163,8 +163,12 @@ impl Ym2612 {
     }
 
     /// The operators of channel `channel` keyed on, bit `i` for operator
-    /// `i` in this core's order.
+    /// `i` in this core's order: by the registers, and channel 3's four by
+    /// a CSM key-on the last sample took.
     pub(super) fn keyed_operators(&self, channel: usize) -> u8 {
+        if channel == 2 && self.csm_keyed {
+            return 0x0F;
+        }
         let state = &self.channels[channel];
         (0..4)
             .filter(|&index| state.operator(index).is_key_on())

@@ -573,6 +573,22 @@ impl Channel {
         (am_value as u16) >> shift
     }
 
+    /// Put the channel's operators in the CSM mode, or out of it (channel
+    /// 3, as `$27` sets it): their total levels the level a CSM key-on
+    /// starts from, not an attenuation of their output.
+    pub(super) fn set_csm_mode(&mut self, csm: bool) {
+        for op in &mut self.operators {
+            op.set_csm_mode(csm);
+        }
+    }
+
+    /// A CSM key-on: every operator keyed on for the next sample alone.
+    pub(super) fn csm_key_on(&mut self) {
+        for op in &mut self.operators {
+            op.csm_key_on();
+        }
+    }
+
     /// Trigger key on for all operators
     pub fn key_on_all(&mut self) {
         for op in &mut self.operators {

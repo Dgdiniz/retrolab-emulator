@@ -82,6 +82,16 @@ pub struct Operator {
     /// die). None when no key waits. Machine state: a savestate's extension
     /// holds whether one waits.
     pending_key: Option<bool>,
+
+    /// The CSM mode on the operator's channel (channel 3, `$27` bits 7-6
+    /// at 10): the total level is no attenuation of the output, but the
+    /// level a CSM key-on starts the envelope from (Nuked-OPN2's reading of
+    /// the die; ymfm does the same). Worked out from `$27` on a load.
+    csm_mode: bool,
+
+    /// A CSM key-on the next sample takes: the operator keyed on for that
+    /// sample alone, on top of the registers' key.
+    csm_key: bool,
 }
 
 impl Operator {
@@ -107,6 +117,8 @@ impl Operator {
             output: 0,
             clock_freq,
             pending_key: None,
+            csm_mode: false,
+            csm_key: false,
         }
     }
 
@@ -239,8 +251,15 @@ impl Operator {
         envelope_clock: Option<u32>,
     ) -> i16 {
         // The envelope's sample: the output takes the level the last
-        // sample left, then the envelope steps.
-        let (envelope_level, restart) = self.envelope.sample(envelope_clock);
+        // sample left, then the envelope steps; a CSM key-on keys it on for
+        // this sample alone, from the total level.
+        let csm = if self.csm_key {
+            self.csm_key = false;
+            Some(self.total_level)
+        } else {
+            None
+        };
+        let (envelope_level, restart) = self.envelope.sample(envelope_clock, csm);
 
         // The phase's step, which the vibrato moves while it runs
         let increment = match vibrato {
@@ -254,8 +273,10 @@ impl Operator {
         // The output takes the phase as the sample found it and the phase
         // steps after it, as the chip orders them (Nuked-OPN2 reads an
         // operator's phase before it steps it): a note's first output is
-        // taken at phase 0.
-        self.output = compute_operator_output(self.phase, modulation, env_level, self.total_level);
+        // taken at phase 0. In the CSM mode the total level is no
+        // attenuation of the output.
+        let total_level = if self.csm_mode { 0 } else { self.total_level };
+        self.output = compute_operator_output(self.phase, modulation, env_level, total_level);
         self.phase = self.phase.wrapping_add(increment);
 
         // A key-on, or SSG-EG's restart of its plain repeating shapes,
@@ -282,11 +303,14 @@ impl Operator {
         self.output
     }
 
-    /// Reset operator state; a key slot 1 had still to take is dropped.
+    /// Reset operator state: a key slot 1 had still to take is dropped, and
+    /// a CSM key-on; the CSM mode ends, as the chip's reset clears `$27`.
     pub fn reset(&mut self) {
         self.phase = 0;
         self.output = 0;
         self.pending_key = None;
+        self.csm_mode = false;
+        self.csm_key = false;
         self.envelope.reset();
     }
 
@@ -306,6 +330,16 @@ impl Operator {
     /// after the other slots take theirs ([`Self::key_on`]).
     pub fn key_late(&mut self, on: bool) {
         self.pending_key = Some(on);
+    }
+
+    /// Put the operator in the CSM mode, or out of it ([`Self::csm_mode`]).
+    pub(super) fn set_csm_mode(&mut self, csm: bool) {
+        self.csm_mode = csm;
+    }
+
+    /// A CSM key-on: the operator keyed on for the next sample alone.
+    pub(super) fn csm_key_on(&mut self) {
+        self.csm_key = true;
     }
 
     /// Whether a key from a `$28` write waits that would change the key

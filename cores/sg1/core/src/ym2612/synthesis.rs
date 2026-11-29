@@ -170,6 +170,12 @@ impl Ym2612 {
             None
         };
 
+        // A CSM key-on due by this sample keys channel 3's four operators
+        // on for this sample alone.
+        if !self.csm_key_ons.is_empty() || self.csm_keyed {
+            self.take_csm_key_ons();
+        }
+
         let pm_step = self.lfo.get_pm_step();
         let am_value = self.lfo.get_am_value();
 
@@ -223,6 +229,33 @@ impl Ym2612 {
         (left_sample, right_sample)
     }
 
+    /// Key channel 3 on for this sample when a CSM key-on is due by its
+    /// input clock (the sample made at or after one takes it, and every
+    /// one due by then), and let the sound log take down a change of the
+    /// channel's keys: a key-on at the sample that takes one, a key-off at
+    /// the first sample that takes none, unless the registers keep the
+    /// channel keyed.
+    #[cold]
+    fn take_csm_key_ons(&mut self) {
+        let time = self.position.saturating_sub(u64::from(self.unsampled));
+        let mut keyed = false;
+        while self.csm_key_ons.front().is_some_and(|&clock| clock <= time) {
+            self.csm_key_ons.pop_front();
+            keyed = true;
+        }
+        if keyed {
+            self.channels[2].csm_key_on();
+        }
+        if keyed != self.csm_keyed {
+            let before = self.logs_keys().then(|| self.keyed_operators(2));
+            self.csm_keyed = keyed;
+            if let Some(before) = before {
+                let clock = self.input_clocks.saturating_sub(u64::from(self.unsampled));
+                self.log_key_change(clock, 2, before);
+            }
+        }
+    }
+
     /// Run timers for the given number of input clock cycles.
     /// Timers tick at the internal FM rate (every 144 input clocks).
     fn clock_timers(&mut self, cycles: u32) {
@@ -236,26 +269,12 @@ impl Ym2612 {
             self.timer_accumulator -= 144.0;
             timer_ticks += 1;
 
-            self.csm_key_state <<= 1;
-            if self.csm_key_state & 0x02 != 0 {
-                let keyed_before = self.logs_keys().then(|| self.keyed_operators(2));
-                self.channels[2].key_off_all();
-                self.csm_key_state &= !0x02;
-                if let Some(before) = keyed_before {
-                    let clock = self.tick_clock(cycles, start, timer_ticks);
-                    self.log_key_change(clock, 2, before);
-                }
-            }
-
-            let timer_a_overflow = self.timers.clock_timer_a();
-            if timer_a_overflow && self.timers.is_csm_mode() {
-                let keyed_before = self.logs_keys().then(|| self.keyed_operators(2));
-                self.channels[2].key_on_all();
-                self.csm_key_state |= 0x01;
-                if let Some(before) = keyed_before {
-                    let clock = self.tick_clock(cycles, start, timer_ticks);
-                    self.log_key_change(clock, 2, before);
-                }
+            // In the CSM mode timer A's overflow keys channel 3 on for the
+            // sample it falls in, which is made later (`catch_up`): kept
+            // until then.
+            if self.timers.clock_timer_a() && self.timers.is_csm_mode() {
+                let clock = self.tick_position(cycles, start, timer_ticks);
+                self.csm_key_ons.push_back(clock);
             }
         }
         if timer_ticks > 0 {
@@ -263,13 +282,13 @@ impl Ym2612 {
         }
     }
 
-    /// The input clock of tick `tick` (from 1) of a `clock(cycles)` call
-    /// that found `start` clocks in the timers' accumulator: each tick comes
-    /// 144 clocks after the one before, the first once the accumulator
-    /// reaches 144.
-    fn tick_clock(&self, cycles: u32, start: f32, tick: i32) -> u64 {
+    /// The input clock, as `position` counts them, of the call's tick
+    /// `tick`, from 1, of a `clock(cycles)` call that found `start`
+    /// clocks in the timers' accumulator: each tick comes 144 clocks after
+    /// the one before, the first once the accumulator reaches 144.
+    fn tick_position(&self, cycles: u32, start: f32, tick: i32) -> u64 {
         let into_call = (144.0 * tick as f32 - start) as u64;
-        self.input_clocks - u64::from(cycles) + into_call
+        self.position - u64::from(cycles) + into_call
     }
 }
 

@@ -298,20 +298,28 @@ impl EnvelopeGenerator {
     /// moves the level. With SSG-EG on the envelope goes off once its level
     /// reaches 512, without it once the level reaches 1008; the decay ends
     /// where the level's top six bits equal the sustain level's, checked
-    /// before the step. Returns the attenuation the output takes, and
-    /// whether the phase starts again after this sample.
+    /// before the step. A CSM key-on (`csm`, the operator's total level)
+    /// keys the envelope on for this sample alone, on top of the registers'
+    /// key, and the level the sample leaves takes the total level's bits,
+    /// ORed in: an instant attack starts the note at the total level's
+    /// loudness. Returns the attenuation the output takes, and whether the
+    /// phase starts again after this sample.
     #[inline(always)]
-    pub fn sample(&mut self, envelope_clock: Option<u32>) -> (u16, bool) {
-        if envelope_clock.is_none() && !self.ssg_eg_enable && self.key_on == self.key_was_on {
+    pub fn sample(&mut self, envelope_clock: Option<u32>, csm: Option<u8>) -> (u16, bool) {
+        if envelope_clock.is_none()
+            && !self.ssg_eg_enable
+            && self.key_on == self.key_was_on
+            && csm.is_none()
+        {
             return (self.quiet_sample(), false);
         }
-        self.full_sample(envelope_clock)
+        self.full_sample(envelope_clock, csm)
     }
 
     /// The sample of most samples: no envelope step, no key change, no
-    /// SSG-EG. The output is the level, and the only moves are those a
-    /// level the last step reached makes: the attack's end, the sustain
-    /// level, the envelope going off. The whole sample
+    /// SSG-EG, no CSM key-on. The output is the level, and the only moves
+    /// are those a level the last step reached makes: the attack's end, the
+    /// sustain level, the envelope going off. The whole sample
     /// ([`Self::full_sample`]) gives the same, state and all.
     #[inline(always)]
     fn quiet_sample(&mut self) -> u16 {
@@ -341,9 +349,9 @@ impl EnvelopeGenerator {
 
     /// The whole sample ([`Self::sample`]).
     #[inline(always)]
-    fn full_sample(&mut self, envelope_clock: Option<u32>) -> (u16, bool) {
+    fn full_sample(&mut self, envelope_clock: Option<u32>, csm: Option<u8>) -> (u16, bool) {
         let mode = self.ssg_eg_mode;
-        let key = self.key_on;
+        let key = self.key_on || csm.is_some();
         // SSG-EG, on the level the last sample left and the key as it took
         // it: at or past 512 a cycle ends: it starts again unless the mode
         // holds, its phase starting again in the plain repeating shapes;
@@ -450,6 +458,10 @@ impl EnvelopeGenerator {
             if !key {
                 next_state = EnvelopeState::Release;
             }
+        }
+        // A CSM key-on takes the total level's bits into the level.
+        if let Some(total_level) = csm {
+            next_level |= u16::from(total_level) << 3;
         }
         // Off once the level reaches the end of its range: not at a
         // key-on, in the attack, or while a shape holds loud.
@@ -638,7 +650,7 @@ mod tests {
     fn run(eg: &mut EnvelopeGenerator, samples: usize) {
         for _ in 0..samples {
             let count = eg.next_count();
-            eg.sample(Some(count));
+            eg.sample(Some(count), None);
         }
     }
 
@@ -725,7 +737,7 @@ mod tests {
                 eg.key_was_on = true;
                 eg.state = EnvelopeState::Attack;
                 eg.level = level;
-                eg.sample(Some(1));
+                eg.sample(Some(1), None);
                 let fall = ((u32::from(level) + 1) * increment).div_ceil(16);
                 assert_eq!(
                     u32::from(eg.level),
@@ -746,13 +758,13 @@ mod tests {
         eg.decay_rate = 10;
         eg.sustain_level = 15;
         eg.key_on();
-        eg.sample(Some(100));
+        eg.sample(Some(100), None);
         assert_eq!((eg.state, eg.level), (EnvelopeState::Attack, 0));
         eg.key_off();
         eg.key_on();
         assert_eq!(eg.counter, 100);
         assert_eq!(eg.next_count(), 101);
-        eg.sample(Some(4095));
+        eg.sample(Some(4095), None);
         assert_eq!(eg.next_count(), 1, "the count skips 0 as it wraps");
     }
 
@@ -786,10 +798,10 @@ mod tests {
         let mut eg = EnvelopeGenerator::new();
         eg.attack_rate = 31;
         eg.key_on();
-        let (output, restart) = eg.sample(None);
+        let (output, restart) = eg.sample(None, None);
         assert_eq!((output, restart), (1023, true));
         assert_eq!((eg.state, eg.level), (EnvelopeState::Attack, 0));
-        assert_eq!(eg.sample(None), (0, false));
+        assert_eq!(eg.sample(None, None), (0, false));
         assert_eq!(eg.state, EnvelopeState::Decay);
     }
 
@@ -801,7 +813,7 @@ mod tests {
             let mut eg = EnvelopeGenerator::new();
             eg.state = EnvelopeState::Release;
             eg.level = level;
-            eg.sample(None);
+            eg.sample(None, None);
             (eg.state, eg.level)
         };
         assert_eq!(releasing(1007), (EnvelopeState::Release, 1007));
@@ -817,7 +829,7 @@ mod tests {
             eg.set_ssg_eg(0x08);
             eg.state = EnvelopeState::Release;
             eg.level = level;
-            eg.sample(None);
+            eg.sample(None, None);
             (eg.state, eg.level)
         };
         assert_eq!(releasing(511), (EnvelopeState::Release, 511));
@@ -838,7 +850,7 @@ mod tests {
             eg.key_was_on = true;
             eg.state = EnvelopeState::Decay;
             eg.level = level;
-            eg.sample(Some(1));
+            eg.sample(Some(1), None);
             (eg.state, eg.level)
         };
         assert_eq!(decaying(250), (EnvelopeState::Decay, 258));
@@ -848,6 +860,37 @@ mod tests {
     }
 
     /// The short path gives what the whole sample gives, state and all.
+    /// A CSM key-on keys the envelope on for its sample alone, and the
+    /// level that sample leaves takes the total level's bits: an instant
+    /// attack starts at the total level's loudness, and the next sample,
+    /// the key off, releases it (Nuked-OPN2's reading of the die).
+    #[test]
+    fn a_csm_key_on_keys_one_sample_from_the_total_level() {
+        let mut eg = EnvelopeGenerator::new();
+        eg.attack_rate = 31;
+        assert_eq!(
+            eg.sample(None, Some(0x20)),
+            (1023, true),
+            "silent, the phase restarts"
+        );
+        assert_eq!(eg.get_state(), EnvelopeState::Attack);
+        assert_eq!(
+            eg.sample(None, None),
+            (0x100, false),
+            "the total level's attenuation"
+        );
+        assert_eq!(eg.get_state(), EnvelopeState::Release);
+        // Keyed by the registers as well, the key-on changes no key, and the
+        // level still takes the total level's bits.
+        let mut held = EnvelopeGenerator::new();
+        held.attack_rate = 31;
+        held.key_on();
+        held.sample(None, None);
+        assert_eq!(held.sample(None, Some(0x08)), (0, false));
+        assert_eq!(held.sample(None, None), (0x40, false));
+        assert_eq!(held.get_state(), EnvelopeState::Decay);
+    }
+
     #[test]
     fn the_quiet_sample_is_the_whole_sample() {
         for state in [
@@ -871,8 +914,8 @@ mod tests {
                     whole.level = level;
                     whole.key_on = key;
                     whole.key_was_on = key;
-                    let quiet = eg.sample(None);
-                    let full = whole.full_sample(None);
+                    let quiet = eg.sample(None, None);
+                    let full = whole.full_sample(None, None);
                     assert_eq!(quiet, full, "{state:?}, key {key}, level {level}");
                     assert_eq!(
                         (eg.state, eg.level, eg.key_was_on, eg.ssg_eg_inverted),

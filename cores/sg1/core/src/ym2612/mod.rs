@@ -139,11 +139,19 @@ pub struct Ym2612 {
     ch3_fnum: [u16; 4],
     ch3_block: [u8; 4],
 
-    /// CSM key-on shift register for delayed key-off.
-    /// Bit 0: CSM key-on happened this sample.
-    /// Bit 1: CSM key-on happened previous sample (trigger key-off).
-    /// Shifted left each timer tick; when bit 1 is set, key-off fires.
-    csm_key_state: u8,
+    /// The CSM key-ons not yet taken: in the CSM mode (`$27` bits 7-6 at
+    /// 10) timer A's overflow, and a start of timer A, key channel 3's four
+    /// operators on for the sample it falls in (Nuked-OPN2's reading of
+    /// the die; ymfm does the same). Each is kept at the input clock it
+    /// fell at, counted as `position` counts, until the sample made at or
+    /// after it takes it. Machine state: a savestate's extension holds
+    /// them.
+    csm_key_ons: VecDeque<u64>,
+
+    /// Whether the chip's last sample took a CSM key-on: the sound log
+    /// counts channel 3's operators keyed until the next sample. Not
+    /// saved: only the log reads it.
+    csm_keyed: bool,
 
     // ===== Z80 Communication (Address Latches) =====
     /// Address latch for Part 0 (Z80 port 0)
@@ -275,7 +283,8 @@ impl Ym2612 {
             ch3_mode: 0,
             ch3_fnum: [0; 4],
             ch3_block: [0; 4],
-            csm_key_state: 0,
+            csm_key_ons: VecDeque::new(),
+            csm_keyed: false,
             address_latch_part0: 0,
             address_latch_part1: 0,
             mute_flags: [false; 6],
@@ -536,7 +545,8 @@ impl Ym2612 {
         self.ch3_mode = 0;
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
-        self.csm_key_state = 0;
+        self.csm_key_ons.clear();
+        self.csm_keyed = false;
         // Channel 3 leaves its special mode: its operators play the
         // channel's frequency again.
         if ch3_was_special {
@@ -575,7 +585,8 @@ impl Ym2612 {
         self.ch3_mode = 0;
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
-        self.csm_key_state = 0;
+        self.csm_key_ons.clear();
+        self.csm_keyed = false;
         // Channel 3 leaves its special mode: its operators play the
         // channel's frequency again.
         if ch3_was_special {

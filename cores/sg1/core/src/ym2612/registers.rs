@@ -59,9 +59,19 @@ impl Ym2612 {
                 self.ch3_mode = value & 0xC0;
                 let special = self.ch3_mode != 0;
                 self.channels[2].ch3_special = special;
+                let starts_timer_a = value & 0x01 != 0 && self.timers.control() & 0x01 == 0;
                 self.timers.set_control(value);
                 if special != was_special {
                     self.apply_ch3_frequencies();
+                }
+                // In the CSM mode a start of timer A keys channel 3 on, as
+                // its overflow does, for the next sample; and the channel's
+                // total levels are where a CSM key-on starts its envelopes,
+                // not an attenuation of their output.
+                let csm = self.timers.is_csm_mode();
+                self.channels[2].set_csm_mode(csm);
+                if csm && starts_timer_a {
+                    self.csm_key_ons.push_back(self.position);
                 }
             }
 
