@@ -206,10 +206,10 @@ fn handle_due_before_step<M: FrameMachine, H: StepHooks<M>>(
 /// (once, for a core whose step keeps its own timetable). A frame whose
 /// end that reaches is closed and left so: the next step or frame call
 /// opens the next one, as after a frame call that ran its frame to the
-/// end, so the machine at a frame's end is the same either way. A line
-/// whose time something the step began uses up as soon as it starts (a
-/// transfer that stalls the CPU) is due at its start, so the frame's end
-/// can need more than one pass.
+/// end, so the machine at a frame's end is the same either way. A step
+/// can pass more than one of the frame's events (a transfer it runs whole,
+/// as the SNES's general DMA), so the frame's end can need more than one
+/// pass.
 fn handle_due_after_step<M: FrameMachine, H: StepHooks<M>>(
     m: &mut M,
     hooks: &mut H,

@@ -13,6 +13,7 @@
 use super::recording::PaletteRedraw;
 use super::writes::{MemoryTransfer, PaletteStore};
 use super::{dma, DmaTransfer, ProgressiveCramDma, Vdp, MASTER_CLOCKS_PER_LINE};
+use crate::timing::GenesisTiming;
 
 /// DMA operation types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,11 +451,13 @@ impl Vdp {
         );
         self.dma.complete();
 
-        // The bytes land instantly above, but a 68k-bus DMA freezes the 68000
-        // for the transfer's duration on real hardware. Record the master-clock
-        // cost (a word to CRAM/VSRAM, or to VRAM) so the frame loop drains it
-        // into the per-line CPU budget. No DMA-busy bit is asserted for 68k-bus
-        // DMA: the CPU is halted instead, so it can never observe one.
+        // The bytes land at once above, where on the console they cross the
+        // bus word by word and the 68000 is frozen for the transfer's
+        // duration (Charles MacDonald's VDP documentation). Record the
+        // transfer's master clocks (a word to CRAM/VSRAM, or to VRAM), which
+        // the 68000's steps spend held off its bus. No DMA-busy bit is
+        // asserted for 68k-bus DMA: the CPU is halted instead, so it can
+        // never observe one.
         let transfer = self.dma_bus_transfer();
         self.pending_cpu_dma_mclks += self.dma_busy_master_clocks(transfer, length);
 
@@ -983,7 +986,9 @@ impl Vdp {
     /// Contra Hard Corps' boot VRAM-clear fills (`0x1FFF` units, display on,
     /// lines ~133/202) would each stall for ~1.7 frames that way, and its
     /// attract demo would part from Genesis Plus GX's. Walking the scanlines
-    /// gives the completion time that emulator arrives at.
+    /// gives the completion time that emulator arrives at. The line the
+    /// transfer starts on carries only the access slots the beam has yet to
+    /// pass: the slots sit at fixed places in the line.
     pub(super) fn dma_busy_master_clocks(&self, transfer: DmaTransfer, length: u32) -> u64 {
         let display_on = (self.registers[1] & 0x40) != 0;
         let total_lines = (self.timing.total_scanlines() as u32).max(1);
@@ -995,6 +1000,24 @@ impl Vdp {
         };
         let mut mclks: u64 = 0;
         let mut line = self.timing.scanline as u32 % total_lines;
+        // The part of its first line the beam has left: the beam counts the
+        // 68000's cycles into the line.
+        let into = (u64::from(self.beam_cycles_into_line)
+            * u64::from(self.timing.region.cpu_divider()))
+        .min(MASTER_CLOCKS_PER_LINE - 1);
+        let rest = MASTER_CLOCKS_PER_LINE - into;
+        let blanking = !display_on || line >= active_lines;
+        let rate = self.dma_line_rate(transfer, blanking);
+        let units = rate * rest / MASTER_CLOCKS_PER_LINE;
+        if remaining <= units {
+            return remaining * MASTER_CLOCKS_PER_LINE / rate;
+        }
+        remaining -= units;
+        mclks += rest;
+        line += 1;
+        if line >= total_lines {
+            line = 0;
+        }
         // A 0x10000 unit transfer at the slowest active rate spans a few
         // hundred lines; cap the walk generously so a pathological state can
         // never spin forever, then approximate any residual tail.
@@ -1081,12 +1104,20 @@ impl Vdp {
         }
     }
 
-    /// Drain up to `budget_mclks` master clocks of the pending 68k-bus DMA
-    /// stall, returning the amount drained and leaving the remainder for the
-    /// next call. The frame loop calls this once per scanline (budget = one
-    /// line) so a multi-line transfer freezes the CPU line-by-line instead of
-    /// stalling a whole frame at once (Genesis Plus GX meters its DMA per
-    /// line too). The leftover persists across lines and frames in this field.
+    /// The master clocks of the transfer from 68000 memory still to run:
+    /// while there are any, the 68000 is off its bus (the VDP takes it at
+    /// the command's second word and gives it back when the transfer ends).
+    #[inline(always)]
+    pub fn pending_dma_stall_mclks(&self) -> u64 {
+        self.pending_cpu_dma_mclks
+    }
+
+    /// Spend up to `budget_mclks` master clocks of the transfer from 68000
+    /// memory still to run, returning the amount spent and leaving the rest
+    /// for the next call: each step of the 68000 the transfer holds spends
+    /// the part up to its line's end, so a transfer of many lines holds the
+    /// 68000 line by line while the beam moves on. The rest persists across
+    /// lines and frames, and in a savestate.
     pub fn drain_dma_stall_mclks(&mut self, budget_mclks: u64) -> u64 {
         let drained = self.pending_cpu_dma_mclks.min(budget_mclks);
         self.pending_cpu_dma_mclks -= drained;

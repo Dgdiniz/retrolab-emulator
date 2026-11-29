@@ -144,11 +144,13 @@ impl GenesisEmulator {
     /// The start of the line the frame is on: the VDP steps onto it, the
     /// line's 68000 budget is drawn, the interrupts it raises are requested
     /// and the one the 68000's mask lets through is taken, the line's
-    /// events are raised for the debugger, and up to a line of a transfer's
-    /// stall is charged before the first step, the PSG clocked and the Z80
-    /// run through the interrupt and the stall. The line's counters start
-    /// from zero (the sound clock goes on), and the beam's count from what
-    /// the start took, so the line's first instruction sees its own line.
+    /// events are raised for the debugger, and the PSG clocked and the Z80
+    /// run through the interrupt's entry. A 68000 that a transfer from its
+    /// memory holds off its bus takes no interrupt here: the line's steps
+    /// spend the transfer, and the first step after it takes the
+    /// interrupt. The line's counters start from zero (the sound clock goes
+    /// on), and the beam's count from what the start took, so the line's
+    /// first instruction sees its own line.
     fn start_line<H: StepHooks<Self>>(&mut self, hooks: &mut H) {
         let line = self.frame_line;
         hooks.chip_start("VDP");
@@ -190,7 +192,11 @@ impl GenesisEmulator {
         let line_start = self.master_cycles;
         let interrupted = self.cpu.pc;
         let level = self.cpu.pending_irq_level;
-        let irq_cycles = self.cpu.process_pending_interrupts(&mut self.bus);
+        let irq_cycles = if self.bus.vdp().pending_dma_stall_mclks() > 0 {
+            0
+        } else {
+            self.cpu.process_pending_interrupts(&mut self.bus)
+        };
         if irq_cycles > 0 {
             self.handle_interrupt_ack(level);
             self.master_cycles += u64::from(irq_cycles);
@@ -206,9 +212,6 @@ impl GenesisEmulator {
             m.check_frame_events(line as u16, vblank, vint, hint)
         });
 
-        // A pending 68k-bus DMA freezes the CPU: up to one line of it comes
-        // out of this line's budget, so the transfer meters line by line.
-        self.drain_dma_stall_for_line();
         self.line = LineRun {
             // The overshoot the previous line ran past its budget comes out
             // of this line's.
@@ -218,10 +221,9 @@ impl GenesisEmulator {
             ym_clock: self.line.ym_clock,
             ..LineRun::default()
         };
-        // The interrupt's entry and the transfer's stall are the sound
-        // clocks' time too, and the Z80 runs through them (the 68000 is the
-        // one held), so its writes there land in their time: the YM2612
-        // owes them before the Z80 runs, and then follows it.
+        // The interrupt's entry is the sound clocks' time too, and the Z80
+        // runs through it, so its writes there land in their time: the
+        // YM2612 owes it before the Z80 runs, and then follows it.
         let mut run = self.run_cursor();
         if self.sound_time_passes(&mut run, hooks) && run.z80_clock.owes() {
             self.catch_up_z80(&mut run, hooks);
@@ -230,9 +232,8 @@ impl GenesisEmulator {
         self.z80_irq_pending = run.z80_irq;
         self.line = run;
         // The beam counts the line from its start: the cycles the line
-        // before ran past its end, the interrupt's entry and the transfer's
-        // stall are spent already. Each step sets it again after its
-        // instruction.
+        // before ran past its end and the interrupt's entry are spent
+        // already. Each step sets it again after its instruction.
         let spent = (self.master_cycles - self.line.grid) as u32;
         self.bus.vdp_mut().set_hblank_approx(spent, budget);
     }

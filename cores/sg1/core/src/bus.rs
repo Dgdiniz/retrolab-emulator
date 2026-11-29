@@ -1067,10 +1067,8 @@ impl Addressable for AddressBus {
                             length,
                         );
 
-                        // Note: Memory-to-VRAM DMA halts the 68K while the bus is occupied,
-                        // but MAME's totalcycles counter does NOT include the halt time.
-                        // The DMA timing is handled by MAME's scheduler/screen device separately.
-                        // Therefore we do NOT add DMA halt cycles to the CPU cycle count.
+                        // The transfer's time is not this instruction's: the
+                        // 68000's steps after it spend it, held off its bus.
                     }
 
                     // Collect any FIFO wait cycles from data port writes

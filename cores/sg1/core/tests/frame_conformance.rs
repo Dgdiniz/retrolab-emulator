@@ -10,9 +10,9 @@
 //! #$2300` to wait for the horizontal interrupt, which the 68000 takes at
 //! line 200's start, where the core handles what falls due. Woken, it waits
 //! for vertical blanking and starts a transfer of 4,096 words from ROM to
-//! video memory, whose stall reaches past the frame's last line into the
-//! next frame's first lines: lines whose time the stall uses up as they
-//! start come at the frame's end. The vertical interrupt stays off: the
+//! video memory, which holds the 68000 off its bus past the frame's last
+//! line into the next frame's first lines: a step of the held 68000 spends
+//! the rest of the frame's last line. The vertical interrupt stays off: the
 //! video chip raises none in the first frame after a reset.
 
 mod helpers;
@@ -132,12 +132,15 @@ fn genesis() -> FrameCoreUnderTest<GenesisEmulator> {
 retro_core::frame_conformance_tests!(genesis());
 
 /// The program keeps the frame's end busy: in some of the suite's frames
-/// the last line's time is used up by the transfer's stall as it starts,
-/// which is the case a host step's handling after its instruction must
-/// close the frame for. A program that never met it would let the suite's
-/// host-step check pass without that rule.
+/// the transfer holds the 68000 off its bus through the frame's last line
+/// (a transfer from its memory freezes the 68000 until it ends, as Charles
+/// MacDonald's VDP documentation gives it), and the host step of the held
+/// 68000 there runs no instruction and spends the line's rest: the case a
+/// host step's handling after its step must close the frame for. A
+/// program that never met it would let the suite's host-step check pass
+/// without that rule.
 #[test]
-fn the_transfer_s_stall_uses_up_a_frame_s_last_line_as_it_starts() {
+fn a_step_of_the_held_68000_spends_a_frame_s_last_line() {
     let mut emu = build();
     let last_line = 261u16;
     let mut met = 0;
@@ -145,17 +148,22 @@ fn the_transfer_s_stall_uses_up_a_frame_s_last_line_as_it_starts() {
         let target = emu.frame_count() + 1;
         while emu.frame_count() < target {
             let line = emu.vdp().timing().scanline;
-            emu.step_cpu(0);
-            // A step on the line before the last that closed the frame
-            // started the last line and found its time spent.
-            if line == last_line - 1 && emu.frame_count() == target {
+            let held = emu.vdp().pending_dma_stall_mclks() > 0;
+            let step = emu.step_cpu(0);
+            // A step of the held 68000 on the last line, which ran no
+            // instruction and closed the frame.
+            if held
+                && line == last_line
+                && !step.instruction_executed
+                && emu.frame_count() == target
+            {
                 met += 1;
             }
         }
     }
     assert!(
         met > 0,
-        "a frame's last line was used up by the stall as it started"
+        "a step of the held 68000 spent a frame's last line"
     );
 }
 

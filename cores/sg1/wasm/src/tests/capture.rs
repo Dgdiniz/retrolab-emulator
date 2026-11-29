@@ -972,7 +972,7 @@ fn what_the_line_palettes_hold() {
         &[
             (
                 "recorded",
-                "{changes: Uint16Array(len 10, fnv1a64 0x978cad4acc7ab705), \
+                "{changes: Uint16Array(len 10, fnv1a64 0x9d5fdfd1fb7f4eed), \
                      coloursPerPalette: 64, paletteOfLine: Uint16Array(len 224, \
                      fnv1a64 0x5f8fc5aa294a6f75), palettes: Uint16Array(len 128, \
                      fnv1a64 0x0b27d5654f63eefb)}",
@@ -1305,7 +1305,7 @@ fn what_the_video_memory_sources_hold() {
         &[
             (
                 "recorded",
-                "{frames: Uint32Array(len 65536, fnv1a64 0x79b47c3c923896a5), \
+                "{frames: Uint32Array(len 65536, fnv1a64 0x86352f73b03e9c05), \
                      origins: Uint32Array(len 65536, fnv1a64 0xf16512049df41557)}",
             ),
             ("not recorded", "null"),
@@ -1380,12 +1380,12 @@ fn what_the_frame_writes_hold() {
         &[
             (
                 "the first frame",
-                "{dropped: 0, records: Uint32Array(len 48, fnv1a64 0x3e2be344a8da7c51), \
+                "{dropped: 0, records: Uint32Array(len 72, fnv1a64 0x29d98811219ef286), \
                      wordsPerRecord: 8}",
             ),
             (
                 "to the boundary",
-                "{dropped: 0, records: Uint32Array(len 16, fnv1a64 0x3a4a1295ad40bb60), \
+                "{dropped: 0, records: Uint32Array(len 16, fnv1a64 0x5aee2855ca7a0a4e), \
                      wordsPerRecord: 8}",
             ),
             (
@@ -1395,7 +1395,7 @@ fn what_the_frame_writes_hold() {
             ),
             (
                 "from one boundary to the next",
-                "{dropped: 0, records: Uint32Array(len 48, fnv1a64 0xb5d5d9292f29c7e0), \
+                "{dropped: 0, records: Uint32Array(len 48, fnv1a64 0x64a90488e9c736ea), \
                      wordsPerRecord: 8}",
             ),
             ("not recorded", "null"),

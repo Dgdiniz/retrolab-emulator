@@ -1,7 +1,8 @@
-//! The machine step: one 68000 instruction and what its time does to the
-//! rest of the machine (the Z80, the YM2612, the PSG, and the VDP's FIFO,
-//! transfers and vertical interrupt delay), for every tier of the frame
-//! driver and the step a host asks for, and the Z80's own step.
+//! The machine step: one 68000 instruction, or a step of the 68000 a
+//! transfer from its memory holds off its bus, and what its time does to
+//! the rest of the machine (the Z80, the YM2612, the PSG, and the VDP's
+//! FIFO, transfers and vertical interrupt delay), for every tier of the
+//! frame driver and the step a host asks for, and the Z80's own step.
 
 use super::frame::{LineRun, YmRatio, Z80Ratio};
 use super::GenesisEmulator;
@@ -150,7 +151,9 @@ impl GenesisEmulator {
     /// the Z80 bus's waits, the DRAM refresh, the step's total cycles
     /// (the interrupt's among them, once) on the clock, the transfers and
     /// the vertical interrupt's delay counted down by them; then the step's
-    /// share of the line for the PSG, the beam, the Z80 and the YM2612.
+    /// share of the line for the PSG, the beam, the Z80 and the YM2612. A
+    /// 68000 that a transfer from its memory holds off its bus takes a held
+    /// step instead ([`Self::held_by_transfer`]).
     ///
     /// Returns `None` when an execute breakpoint stopped it in front of its
     /// instruction.
@@ -168,6 +171,14 @@ impl GenesisEmulator {
         }
 
         if !run.resume {
+            // A transfer from 68000 memory holds the 68000 off its bus from
+            // the command's second word to the transfer's end: the step
+            // runs no instruction and takes no interrupt, and spends the
+            // transfer's time.
+            if self.bus.vdp().pending_dma_stall_mclks() > 0 {
+                return Some(self.held_by_transfer(run, hooks));
+            }
+
             // Tick VDP FIFO drain based on previous step's cycles
             if self.last_step_cycles > 0 {
                 let elapsed_mclks =
@@ -293,6 +304,56 @@ impl GenesisEmulator {
             elapsed: u64::from(total + held),
             instruction,
         })
+    }
+
+    /// A step of the 68000 while a transfer from its memory holds it off
+    /// its bus (Charles MacDonald's VDP documentation: "When doing 68K ->
+    /// VDP RAM transfers, the 68000 is frozen", from the command's second
+    /// word until the transfer ends): no instruction and no interrupt, the
+    /// transfer's time spent up to the line's end, its last part rounded up
+    /// to a whole 68000 cycle, as the 68000 resumes on its own clock. The
+    /// time passes as a step's does: on the master clock, the VDP's FIFO,
+    /// transfers and vertical interrupt delay, the beam and the sound
+    /// clocks, the Z80 running through it unless it is held.
+    fn held_by_transfer<H: StepHooks<Self>>(
+        &mut self,
+        run: &mut LineRun,
+        hooks: &mut H,
+    ) -> Stepped {
+        let divider = u64::from(self.region.cpu_divider().max(1));
+        // The FIFO drains by the previous step's time, as at any step.
+        if self.last_step_cycles > 0 {
+            self.bus
+                .vdp_mut()
+                .tick_fifo(u64::from(self.last_step_cycles) * divider);
+        }
+        let pending = self.bus.vdp().pending_dma_stall_mclks();
+        let line_rest = (run.grid + u64::from(run.budget))
+            .saturating_sub(self.master_cycles)
+            .max(1);
+        let cycles = pending.div_ceil(divider).min(line_rest);
+        self.bus
+            .vdp_mut()
+            .drain_dma_stall_mclks((cycles * divider).min(pending));
+        let cycles = cycles as u32;
+        self.master_cycles += u64::from(cycles);
+        let mclks = u64::from(cycles) * divider;
+        self.step_master_clocks_accumulated += mclks;
+        self.bus.vdp_mut().tick_dma(mclks);
+        self.bus.vdp_mut().tick_vint_delay(mclks);
+        self.last_step_cycles = cycles;
+        hooks.raised(self, Self::video_event_hit);
+        let spent = (self.master_cycles - run.grid) as u32;
+        self.bus.vdp_mut().set_hblank_approx(spent, run.budget);
+        let mut held = 0;
+        if self.sound_time_passes(run, hooks) && run.z80_clock.owes_more_than(3) {
+            held = self.catch_up_z80(run, hooks);
+        }
+        self.ym_to_present(run, hooks);
+        Stepped {
+            elapsed: u64::from(cycles + held),
+            instruction: false,
+        }
     }
 
     /// Master time passes to the present on the sound clocks: the PSG runs
@@ -456,26 +517,6 @@ impl GenesisEmulator {
             self.z80.halted = false;
             self.z80.ei = 0;
         }
-    }
-
-    /// Drain up to one scanline's worth of pending 68k-bus DMA stall and return
-    /// it as 68K cycles to pre-charge this line's CPU budget. Real hardware
-    /// freezes the 68000 for the whole 68k->VRAM/CRAM/VSRAM transfer;
-    /// we charge at most one line at a time so a multi-line transfer freezes the
-    /// CPU line-by-line while the beam advances, instead of stalling a whole
-    /// frame at once. The remainder stays in the VDP and is drained on following
-    /// lines (and frames). The global CPU clock advances by the drained amount so
-    /// audio/beam timing stays aligned. Returns 0 when no DMA is pending.
-    pub(super) fn drain_dma_stall_for_line(&mut self) -> u32 {
-        let line_mclks = self.region.master_clocks_per_scanline() as u64;
-        let stall_mclks = self.bus.vdp_mut().drain_dma_stall_mclks(line_mclks);
-        if stall_mclks == 0 {
-            return 0;
-        }
-        let divider = (self.region.cpu_divider() as u64).max(1);
-        let stall_68k = (stall_mclks / divider) as u32;
-        self.master_cycles += stall_68k as u64;
-        stall_68k
     }
 
     /// 68K DRAM-refresh bus-steal penalty, in 68K cycles, for the instruction
