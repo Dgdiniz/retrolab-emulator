@@ -6,11 +6,11 @@ use std::f64::consts::PI;
 use super::math::exp;
 
 /// A first-order low-pass and a first-order DC-blocking high-pass on each
-/// side of interleaved stereo samples, the pole of each analog filter's
-/// corner `fc` mapped to `e^(-2 pi fc / rate)` (Oppenheim and Schafer): the
-/// low-pass `y += a (x - y)` with `a = 1 - e^(-2 pi fc / rate)`, unit gain
-/// at DC; the high-pass `y = b (y + x - x')` with `b = e^(-2 pi fc /
-/// rate)`, its zero at DC.
+/// side of interleaved stereo samples, or on mono ones, the pole of each
+/// analog filter's corner `fc` mapped to `e^(-2 pi fc / rate)` (Oppenheim
+/// and Schafer): the low-pass `y += a (x - y)` with
+/// `a = 1 - e^(-2 pi fc / rate)`, unit gain at DC; the high-pass
+/// `y = b (y + x - x')` with `b = e^(-2 pi fc / rate)`, its zero at DC.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputFilter {
     low_pass: Option<f64>,
@@ -36,7 +36,19 @@ impl OutputFilter {
 
     /// Filter interleaved stereo `samples` in place, the low-pass first.
     pub fn process(&mut self, samples: &mut [f32]) {
-        for frame in samples.as_chunks_mut::<2>().0 {
+        self.process_frames::<2>(samples);
+    }
+
+    /// Filter mono `samples` in place, the low-pass first, on the left
+    /// side's state: a filter that takes mono samples is given no other.
+    pub fn process_mono(&mut self, samples: &mut [f32]) {
+        self.process_frames::<1>(samples);
+    }
+
+    /// Filter `samples` of `N` interleaved channels in place, each channel
+    /// on its side's state.
+    fn process_frames<const N: usize>(&mut self, samples: &mut [f32]) {
+        for frame in samples.as_chunks_mut::<N>().0 {
             for (side, sample) in frame.iter_mut().enumerate() {
                 let mut x = f64::from(*sample);
                 if let Some(a) = self.low_pass {
@@ -128,6 +140,21 @@ mod tests {
         let mut constant = vec![0.5f32; 2 * 44_100];
         OutputFilter::new(None, Some(20.0), rate).process(&mut constant);
         assert!(constant[constant.len() - 2].abs() < 1e-4);
+    }
+
+    /// Mono samples go through the filter as the left side of stereo ones
+    /// does.
+    #[test]
+    fn mono_samples_are_filtered_as_the_left_side() {
+        let input: Vec<f32> = (0..4_000)
+            .map(|i| ((i as f32) * 0.013).sin() * 0.4 + 0.2)
+            .collect();
+        let mut stereo: Vec<f32> = input.iter().flat_map(|&v| [v, -v]).collect();
+        let mut mono = input.clone();
+        OutputFilter::new(Some(2_840.0), Some(10.0), 44_100.0).process(&mut stereo);
+        OutputFilter::new(Some(2_840.0), Some(10.0), 44_100.0).process_mono(&mut mono);
+        let left: Vec<f32> = stereo.iter().step_by(2).copied().collect();
+        assert_eq!(mono, left);
     }
 
     #[test]

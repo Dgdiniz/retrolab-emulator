@@ -7,9 +7,9 @@ use std::iter::Peekable;
 use std::sync::Arc;
 
 use retro_core::audio::{
-    merge_by_time, BandLimitedSteps, IntegerRateConverter, SampleKind, SampleTime, SincKernel,
-    SoundChipKind, SoundCore, SoundEvent, SoundLog, SoundLogContents, SoundLogEntry, SoundLogger,
-    StemChannel, StemLayout, StemRecorder, StemSet, StemSum, StemTake,
+    merge_by_time, BandLimitedSteps, IntegerRateConverter, OutputFilter, SampleKind, SampleTime,
+    SincKernel, SoundChipKind, SoundCore, SoundEvent, SoundLog, SoundLogContents, SoundLogEntry,
+    SoundLogger, StemChannel, StemLayout, StemRecorder, StemSet, StemSum, StemTake,
 };
 use retro_core::frame::run_frame_on;
 use retro_core::{EmulatorCore, ExecutionTier};
@@ -32,6 +32,22 @@ const FM_SHARE: f32 = 0.75;
 /// the scaling is exact.
 const FM_STEM_SCALE: f32 = FM_SHARE / 6.0;
 const PSG_STEM_SCALE: f32 = PSG_SHARE / 4.0;
+
+/// The corner of the console's AC coupling, in Hz. The mix reaches the
+/// console's output through a capacitor, which takes its constant part off:
+/// the PSG's channels, each 0 or its volume, sit half their volume up, and
+/// the discrete YM2612's silent channels a few steps up. A one-pole
+/// high-pass below what is heard; no measure of a console's corner is
+/// published, and TmEE, who traced the Master System's and the Mega Drive's
+/// PSG output, reads it as "subsonic, like 10Hz" (the nesdev forum). What it
+/// takes is the constant part and the slow steps a change of volume leaves,
+/// a soft thump where a tone above hearing starts or stops.
+const COUPLING_HZ: f64 = 10.0;
+
+/// The console's AC coupling at the mix's `rate`, at rest.
+pub(super) fn coupling(rate: u32) -> OutputFilter {
+    OutputFilter::new(None, Some(COUPLING_HZ), f64::from(rate))
+}
 
 /// The master clocks in one of the PSG's input clocks: it runs on the Z80's
 /// clock, a fifteenth of the master clock.
@@ -56,13 +72,18 @@ pub(super) fn host_kernel() -> Arc<SincKernel> {
 
 /// The stems' own stages while the host takes stems: each of the
 /// YM2612's channels and its DAC, and each of the PSG's channels,
-/// band-limited by a stage of its own, as the master is, so the stems add
-/// up to the master but for the rounding of the two sums. Made from
-/// silence when the stems are armed (their first span departs from the
-/// master, whose stage was running), dropped when they are not.
+/// band-limited by a stage of its own and taken through a coupling of its
+/// own, as the master is, so the stems add up to the master but for the
+/// rounding of the two sums. Made from silence when the stems are armed,
+/// where the master's stage and coupling were running: the stems depart
+/// from the master until theirs have settled, the coupling's constant part
+/// a few tenths of a second after it. Dropped when they are not armed.
 pub(super) struct StemStages {
     fm: [BandLimitedSteps<2>; FM_STEMS],
     psg: [BandLimitedSteps<1>; PSG_STEM_VALUES],
+    /// Each FM stem's coupling, and each PSG stem's.
+    fm_coupling: [OutputFilter; FM_STEMS],
+    psg_coupling: [OutputFilter; PSG_STEM_VALUES],
     /// Each FM stem's samples of the frame, stereo interleaved.
     fm_samples: [Vec<f32>; FM_STEMS],
     /// Each PSG stem's samples of the frame.
@@ -70,10 +91,12 @@ pub(super) struct StemStages {
 }
 
 impl StemStages {
-    fn new(kernel: &Arc<SincKernel>) -> Self {
+    fn new(kernel: &Arc<SincKernel>, rate: u32) -> Self {
         Self {
             fm: std::array::from_fn(|_| BandLimitedSteps::new(kernel.clone())),
             psg: std::array::from_fn(|_| BandLimitedSteps::new(kernel.clone())),
+            fm_coupling: std::array::from_fn(|_| coupling(rate)),
+            psg_coupling: std::array::from_fn(|_| coupling(rate)),
             fm_samples: std::array::from_fn(|_| Vec::new()),
             psg_samples: std::array::from_fn(|_| Vec::new()),
         }
@@ -233,7 +256,8 @@ const fn psg(name: &'static str, channel: u8) -> StemChannel {
 }
 
 /// The Mega Drive's stems at the mix's `rate`: the chips' channels as they
-/// enter the master, floats, and the master the mix before its limiter,
+/// enter the master, each through a coupling of its own, floats, and the
+/// master the mix through the console's coupling, before its limiter,
 /// which they sum to exactly.
 fn stem_layout(rate: u32) -> StemLayout {
     StemLayout {
@@ -623,9 +647,10 @@ impl GenesisEmulator {
     /// would leave the converter and the chips' records where a live
     /// audible run moved them on, the two peers' hashes for that frame
     /// would differ, and the netplay desync check would fire a spurious
-    /// full resync. The second half (the records through the host's stage,
-    /// the limiter, the waveform-visualization ring, the stems and the host
-    /// audio ring) is pure presentation (none of it is serialized), so a
+    /// full resync. The second half (the records through the host's stage
+    /// and the console's coupling, the limiter, the waveform-visualization
+    /// ring, the stems and the host audio ring) is pure presentation (none
+    /// of it is serialized), so a
     /// headless frame skips it: audio is generated but not rendered,
     /// exactly as rollback netcode requires. So a headless frame queues
     /// nothing, and after a rollback's frames there is nothing pending to
@@ -694,10 +719,13 @@ impl GenesisEmulator {
             return;
         }
 
-        // The limiter on the master (stereo interleaved: L, R, L, R, ...).
-        // Always output exactly samples_per_frame to keep the audio buffer
-        // fill rate matched to the video frame rate.
+        // The console's coupling, then the limiter, on the master (stereo
+        // interleaved: L, R, L, R, ...). Always output exactly
+        // samples_per_frame to keep the audio buffer fill rate matched to
+        // the video frame rate.
         let mix_count = samples_per_frame;
+        self.coupling
+            .process(&mut self.master_sample_buf[..mix_count * 2]);
         if self.mix_sample_buf.len() < mix_count * 2 {
             self.mix_sample_buf.resize(mix_count * 2, 0.0);
         }
@@ -737,8 +765,9 @@ impl GenesisEmulator {
     /// sides, and the YM2612's samples, which leave out its muted channels,
     /// at its share) and, while the stems are armed, each stem, from the
     /// stems the YM2612 staged beside its record (`ym_stem_rows`, a row an
-    /// entry) and from the PSG's record. The converter still stands at the
-    /// frame's start.
+    /// entry) and from the PSG's record, each through its coupling (the
+    /// master's is taken after, with the limiter). The converter still
+    /// stands at the frame's start.
     fn stage_chips(
         &mut self,
         psg: &[(u64, PsgLevels)],
@@ -769,7 +798,12 @@ impl GenesisEmulator {
         let Some(stems) = self.stem_stages.as_deref_mut() else {
             return;
         };
-        for (stem, (steps, samples)) in stems.fm.iter_mut().zip(&mut stems.fm_samples).enumerate() {
+        let fm = stems
+            .fm
+            .iter_mut()
+            .zip(&mut stems.fm_samples)
+            .zip(&mut stems.fm_coupling);
+        for (stem, ((steps, samples), coupling)) in fm.enumerate() {
             samples.resize((frames * 2).max(samples.len()), 0.0);
             let levels = ym.iter().enumerate().map(|(row, (time, _))| {
                 let at = ym_place(converter, *time, divider);
@@ -780,27 +814,34 @@ impl GenesisEmulator {
                 (at, level)
             });
             stage_frame(steps, levels, frames, &mut samples[..frames * 2]);
+            coupling.process(&mut samples[..frames * 2]);
         }
-        for (channel, (steps, samples)) in
-            stems.psg.iter_mut().zip(&mut stems.psg_samples).enumerate()
-        {
+        let psg_stems = stems
+            .psg
+            .iter_mut()
+            .zip(&mut stems.psg_samples)
+            .zip(&mut stems.psg_coupling);
+        for (channel, ((steps, samples), coupling)) in psg_stems.enumerate() {
             samples.resize(frames.max(samples.len()), 0.0);
             let levels = psg.iter().map(|(time, levels)| {
                 let at = psg_place(converter, *time, divider);
                 (at, [f64::from(levels[channel]) * f64::from(PSG_STEM_SCALE)])
             });
             stage_frame(steps, levels, frames, &mut samples[..frames]);
+            coupling.process_mono(&mut samples[..frames]);
         }
     }
 
     /// The frame's stems, one sample frame for each the mix made, as they
-    /// enter the master; the master is the mix before its limiter. Each
-    /// stem is its channel through its own stage. A sample frame departs
-    /// where the limiter moved what the host hears, and where the stems'
-    /// sum parts from the master by more than the layout's sum rule allows:
-    /// the YM2612's clamp or a muted channel that sounds (a mute is the
-    /// mix's, which leaves the channel out), and the span a stem's stage
-    /// takes to reach its channel after the stems are armed.
+    /// enter the master; the master is the mix through the console's
+    /// coupling, before its limiter. Each stem is its channel through its
+    /// own stage and its own coupling. A sample frame departs where the
+    /// limiter moved what the host hears, and where the stems' sum parts
+    /// from the master by more than the layout's sum rule allows: the
+    /// YM2612's clamp or a muted channel that sounds (a mute is the mix's,
+    /// which leaves the channel out), and the span a stem's stage and
+    /// coupling take to settle where the master's stand after the stems
+    /// are armed.
     fn record_stems(&mut self, frames: usize) {
         let Some(stages) = self.stem_stages.as_deref() else {
             return;
@@ -837,19 +878,25 @@ impl GenesisEmulator {
         self.bus.ym2612_mut().set_stem_tap(on);
         match (on, self.stem_stages.is_some()) {
             (true, false) => {
-                self.stem_stages = Some(Box::new(StemStages::new(&self.stage_kernel)));
+                self.stem_stages = Some(Box::new(StemStages::new(
+                    &self.stage_kernel,
+                    self.audio_sample_rate,
+                )));
             }
             (false, true) => self.stem_stages = None,
             _ => {}
         }
     }
 
-    /// The host's stages start again from silence: a reset.
+    /// The host's stages and couplings start again from silence: a reset.
     pub(super) fn clear_stages(&mut self) {
         self.master_stage.clear();
+        self.coupling.reset();
         if let Some(stems) = self.stem_stages.as_deref_mut() {
             stems.fm.iter_mut().for_each(BandLimitedSteps::clear);
             stems.psg.iter_mut().for_each(BandLimitedSteps::clear);
+            stems.fm_coupling.iter_mut().for_each(OutputFilter::reset);
+            stems.psg_coupling.iter_mut().for_each(OutputFilter::reset);
         }
     }
 

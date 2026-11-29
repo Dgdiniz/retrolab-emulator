@@ -119,8 +119,9 @@ fn first_difference(a: &[Vec<f32>], b: &[Vec<f32>]) -> Option<usize> {
 
 /// The samples the host's band-limited stage takes to reach a level it
 /// steps to: a machine whose stage starts from silence (a new machine that
-/// loads a state) sounds as the machine that saved it from this sample of
-/// its first frame on.
+/// loads a state) parts from the machine that saved it over these samples
+/// of its first frame at least, and longer while its coupling, which
+/// starts at rest too, settles.
 const STAGE_SPAN: usize = 64;
 
 fn assert_clocks(emu: &GenesisEmulator, region: VideoRegion, path: &str) {
@@ -222,18 +223,25 @@ fn a_state_plays_on_as_the_machine_that_saved_it_whatever_clocks_the_loader_had(
         let mut loader = loaded(&rom);
         loader.set_region(other).unwrap();
         loader.load_state(&state, RomCheck::SameRom).unwrap();
-        let mut heard = listen(&mut loader, 60);
+        let heard = listen(&mut loader, 60);
         let header = String::from_utf8_lossy(regions);
-        // The host's stage is the machine's own, not the state's: the
-        // loader's starts from silence and steps to the chips' level over
-        // its span, where the saver's went on.
+        // The host's stage and coupling are the machine's own, not the
+        // state's: the loader's start from silence, where the saver's went
+        // on, so its sound is that of a new machine on the state's own
+        // clocks that loads the state, from the first sample.
+        let mut fresh = loaded(&rom);
+        fresh.load_state(&state, RomCheck::SameRom).unwrap();
+        let reference = listen(&mut fresh, 60);
         assert_eq!(heard[0].len(), expected[0].len(), "the first frame's count");
         assert_ne!(heard[0][..2 * STAGE_SPAN], expected[0][..2 * STAGE_SPAN]);
-        heard[0][..2 * STAGE_SPAN].copy_from_slice(&expected[0][..2 * STAGE_SPAN]);
         assert_eq!(
-            first_difference(&heard, &expected),
+            first_difference(&heard, &reference),
             None,
-            "a \"{header}\" state: the first frame whose sound differs past the stage's span"
+            "a \"{header}\" state: the first frame whose sound differs from a new machine's"
+        );
+        assert!(
+            heard.iter().flatten().any(|&s| s != 0.0),
+            "a \"{header}\" state: the program sounds"
         );
         assert_eq!(
             loader.state_hash(),
@@ -327,8 +335,8 @@ fn a_chip_moved_to_another_clock_plays_as_one_built_on_it() {
     assert!(
         sound
             .iter()
-            .all(|f| f.len() == 887 && f.iter().all(|&s| s != 0.0)),
-        "every PSG sample sounds"
+            .all(|f| f.len() == 887 && f.iter().any(|&s| s > 0.0)),
+        "every frame of the PSG note sounds"
     );
 }
 

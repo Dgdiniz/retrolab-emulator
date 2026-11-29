@@ -1005,12 +1005,18 @@ mod tests {
         psg.write(0x01);
         psg.write(0x90); // Ch0 volume max
 
-        // Clock some cycles
-        psg.clock(1000);
-
-        // Should have generated some output
-        let output = psg.get_output_level();
-        assert!(output.abs() > 0.0);
+        // Clock it a tick (16 input clocks) at a time over two of the
+        // tone's periods, its record taken after each as the system takes
+        // it, which ticks the channels through the clocks received: the
+        // output reaches the volume, each channel being 0 or its volume
+        let mut record = Vec::new();
+        let mut sounded = false;
+        for _ in 0..64 {
+            psg.clock(16);
+            psg.take_output(&mut record);
+            sounded |= psg.get_output_level() > 0.0;
+        }
+        assert!(sounded);
     }
 
     #[test]
@@ -1047,9 +1053,19 @@ mod tests {
         psg.write(0x01);
         psg.write(0x90);
 
-        // Generate sample
-        psg.clock(100);
-        let output_unmuted = psg.get_output_level();
+        // Generate sound: tick until the tone is in the half of its period
+        // at its volume (its record taken ticks the channels)
+        let mut record = Vec::new();
+        let mut output_unmuted = 0.0;
+        for _ in 0..64 {
+            psg.clock(16);
+            psg.take_output(&mut record);
+            output_unmuted = psg.get_output_level();
+            if output_unmuted > 0.0 {
+                break;
+            }
+        }
+        assert!(output_unmuted > 0.0, "the tone sounds");
 
         // Mute channel 0
         psg.mute_channel(0, true);

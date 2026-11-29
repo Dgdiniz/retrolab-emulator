@@ -181,9 +181,9 @@ fn test_psg_produces_audio_signal() {
         buffer.extend_from_slice(&emu.host_audio_mut().take_all());
     }
 
-    // Should have non-zero samples. The PSG averages all 4 channels
-    // (sum / 4) and the system mixer scales PSG by 0.25, so a single
-    // tone channel at maximum volume reaches ~ +/-0.0625 at the output.
+    // Should have non-zero samples. A tone channel is 0 or its volume, and
+    // the mix gives the PSG's channels a quarter of its share (0.25) each,
+    // so its first step up reaches about 0.0625 at the output.
     let max_amplitude = buffer.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
     assert!(
         max_amplitude > 0.05,
@@ -191,9 +191,11 @@ fn test_psg_produces_audio_signal() {
         max_amplitude
     );
 
-    // Should have both positive and negative samples (square wave)
-    let has_positive = buffer.iter().any(|&s| s > 0.05);
-    let has_negative = buffer.iter().any(|&s| s < -0.05);
+    // The console's coupling takes the tone's constant part off: within a
+    // few hundredths of a second it swings both ways around 0, about half
+    // its height each way.
+    let has_positive = buffer.iter().any(|&s| s > 0.02);
+    let has_negative = buffer.iter().any(|&s| s < -0.02);
     assert!(
         has_positive && has_negative,
         "Square wave should have both polarities (pos: {}, neg: {})",
@@ -272,8 +274,9 @@ fn test_psg_noise_channel() {
     }
 
     // Should produce noise. Same calibration as test_psg_produces_audio_signal:
-    // a single PSG channel at max volume yields ~ +/-0.0625 after the
-    // 4-channel average + system 0.25 PSG mix.
+    // a channel at full volume steps up to about 0.0625 (the 4 channels'
+    // quarter each of the PSG's share, 0.25), and through the console's
+    // coupling the noise varies around 0.
     let max_amplitude = buffer.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
     assert!(
         max_amplitude > 0.05,

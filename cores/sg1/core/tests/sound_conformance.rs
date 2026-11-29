@@ -142,10 +142,20 @@ fn stem<'a>(take: &'a StemTake, layout: &StemLayout, name: &str) -> &'a [f32] {
     }
 }
 
+/// The frames a stem's stage and coupling take, from silence, to settle
+/// where the master's stand, the stems then adding up to it within the
+/// sum's rounding: the coupling, one pole at 10 Hz, brings a constant part
+/// down by e^(-2 pi 10 / 44,100) a sample, so a part of full scale falls
+/// under the sum's rounding (1e-6) in ln(10^6) / (2 pi 10 / 44,100) samples,
+/// about 9,700: 14 frames.
+const COUPLING_SETTLES: u32 = 14;
+
 /// The master is the mix the host hears before the limiter: below the
-/// limiter's threshold, the host's very samples, and none departs past
-/// the stems' first span: they start from silence, where the master holds
-/// the YM2612's silence, which the discrete chip's DAC sits 4 steps above.
+/// limiter's threshold, the host's very samples. The stems start from
+/// silence, where the master holds the YM2612's silence, which the
+/// discrete chip's DAC sits 4 steps above, through a coupling that has
+/// taken it off: they depart from the master until their couplings have
+/// settled, and then none departs.
 #[test]
 fn the_master_is_the_host_s_sound_below_the_limiter() {
     let (mut emu, _) = armed();
@@ -157,12 +167,21 @@ fn the_master_is_the_host_s_sound_below_the_limiter() {
         SoundSamples::F32(emu.get_audio_samples().to_vec())
     );
     assert!(
-        take.departures
-            .iter()
-            .all(|span| span.start + span.frames <= STAGE_SPAN as u32),
-        "{:?}",
-        take.departures
+        !take.departures.is_empty(),
+        "the stems depart while their couplings settle"
     );
+    for _ in 1..COUPLING_SETTLES {
+        emu.render_frame();
+        let _ = emu.take_stems();
+        let _ = emu.get_audio_samples();
+    }
+    emu.render_frame();
+    let take = emu.take_stems().expect("armed");
+    assert_eq!(
+        take.master,
+        SoundSamples::F32(emu.get_audio_samples().to_vec())
+    );
+    assert!(take.departures.is_empty(), "{:?}", take.departures);
     assert!(
         take.frames > 700,
         "a frame's sample frames: {}",
@@ -211,8 +230,10 @@ fn a_muted_channel_keeps_its_stem_and_its_samples_depart() {
 const STAGE_SPAN: usize = 64;
 
 /// While the DAC plays in channel 6's place the `dac` stem holds it, as
-/// it enters the master, from the stage's span on, which its step from
-/// silence takes; and channel 6's FM stem is silent.
+/// it enters the master: from the stage's span on, which its step from
+/// silence takes, the DAC's held level through the stem's coupling, which
+/// takes the constant part off by e^(-2 pi 10 / 44,100) a sample; and
+/// channel 6's FM stem is silent.
 #[test]
 fn the_dac_stem_holds_channel_6_while_the_dac_plays() {
     let (mut emu, layout) = armed();
@@ -224,17 +245,33 @@ fn the_dac_stem_holds_channel_6_while_the_dac_plays() {
     emu.render_frame();
     let take = emu.take_stems().expect("armed");
     let level = FmDacModel::Discrete.output((0xF0 - 128) << 6, true) as f32 / 8192.0 * 0.75 / 6.0;
+    let fall = (-2.0 * std::f64::consts::PI * 10.0 / 44_100.0).exp();
     // A stereo stem: two values a sample frame.
     let dac = stem(&take, &layout, "dac");
-    assert!(dac[2 * STAGE_SPAN..].iter().all(|&s| s == level));
-    assert!(dac[..2 * STAGE_SPAN].iter().any(|&s| s != level));
+    for at in 2 * STAGE_SPAN..dac.len() - 2 {
+        let (now, next) = (f64::from(dac[at]), f64::from(dac[at + 2]));
+        assert!(now > 0.0, "sample {at}: the DAC's level, above 0");
+        assert!(
+            (next - now * fall).abs() < 1e-7,
+            "sample {at}: {next} after {now}, the coupling's fall"
+        );
+    }
+    assert!(
+        dac[dac.len() - 2] < 0.5 * level,
+        "the coupling took the constant part off"
+    );
+    assert!(
+        (0..2 * STAGE_SPAN - 2)
+            .any(|at| (f64::from(dac[at + 2]) - f64::from(dac[at]) * fall).abs() >= 1e-7),
+        "the stage's step from silence lies in its first span"
+    );
     assert!(stem(&take, &layout, "fm6").iter().all(|&s| s == 0.0));
 }
 
 /// A channel panned to one side keeps in its stem what the DAC gives the
 /// other: the level of its sign through the discrete chip's DAC, nothing
 /// through the integrated chip's; and through either the stems add up to
-/// the master past their first span.
+/// the master once their couplings have settled.
 #[test]
 fn a_channel_panned_to_one_side_keeps_its_other_side_in_its_stem() {
     for model in [FmDacModel::Discrete, FmDacModel::Integrated] {
@@ -242,13 +279,15 @@ fn a_channel_panned_to_one_side_keeps_its_other_side_in_its_stem() {
         let ym = emu.ym2612_mut();
         ym.write_port(0, 0xB4);
         ym.write_port(1, 0x80); // channel 1: left alone
+        for _ in 0..COUPLING_SETTLES {
+            emu.render_frame();
+            let _ = emu.take_stems();
+        }
         let _ = emu.get_audio_samples();
         emu.render_frame();
         let take = emu.take_stems().expect("armed");
         assert!(
-            take.departures
-                .iter()
-                .all(|span| span.start + span.frames <= STAGE_SPAN as u32),
+            take.departures.is_empty(),
             "{model:?}: {:?}",
             take.departures
         );

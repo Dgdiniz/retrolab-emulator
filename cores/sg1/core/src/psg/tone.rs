@@ -27,8 +27,8 @@ pub struct ToneChannel {
     /// Counts down from frequency value, flips polarity on zero
     counter: u16,
 
-    /// Output polarity (square wave)
-    /// true = positive half, false = negative half
+    /// Which half of the square wave the output is in: true = at its
+    /// volume, false = at 0
     polarity: bool,
 
     /// Channel muted by debugger
@@ -135,7 +135,7 @@ impl ToneChannel {
     /// 0 as 1: the output flips at every clock.
     ///
     /// # Returns
-    /// Sample value in range [-1.0, 1.0], or 0.0 if muted
+    /// Sample value in range [0.0, 1.0], or 0.0 if muted
     pub fn clock(&mut self) -> f32 {
         // Counter counts down; the clock that takes it past 1 flips
         if self.counter <= 1 {
@@ -154,7 +154,7 @@ impl ToneChannel {
     /// Get current output without clocking
     ///
     /// # Returns
-    /// Sample value in range [-1.0, 1.0], or 0.0 if muted
+    /// Sample value in range [0.0, 1.0], or 0.0 if muted
     pub fn get_output(&self) -> f32 {
         if self.muted {
             return 0.0;
@@ -162,16 +162,17 @@ impl ToneChannel {
         self.raw_output()
     }
 
-    /// The output the channel makes, whether the debugger muted it or not.
+    /// The output the channel makes, whether the debugger muted it or not:
+    /// its volume or 0. The chip's pin sinks its level's current or none,
+    /// never below its rest (TmEE's tests of the Master System's and the
+    /// Mega Drive's PSG, on the nesdev forum), and the console couples the
+    /// mix to its output through a capacitor, which takes the constant
+    /// part off.
     pub fn raw_output(&self) -> f32 {
-        // Get volume
-        let volume = self.get_volume();
-
-        // Output square wave
         if self.polarity {
-            volume
+            self.get_volume()
         } else {
-            -volume
+            0.0
         }
     }
 
@@ -266,8 +267,9 @@ mod tests {
         assert!((freq_hz - 441.9).abs() < 1.0);
     }
 
-    /// A frequency value of 0 runs as 1: the output flips at every clock,
-    /// and the debugger shows the frequency of a period of 1.
+    /// A frequency value of 0 runs as 1: the output flips between the
+    /// volume and 0 at every clock, and the debugger shows the frequency of
+    /// a period of 1.
     #[test]
     fn a_frequency_of_0_runs_as_1() {
         let mut channel = ToneChannel::new(TEST_CLOCK);
@@ -276,7 +278,7 @@ mod tests {
         let mut last = channel.get_output();
         for clock in 0..8 {
             let out = channel.clock();
-            assert_eq!(out, -last, "clock {clock}: the output flips");
+            assert_eq!(out, 1.0 - last, "clock {clock}: the output flips");
             last = out;
         }
         let expected_hz = TEST_CLOCK as f32 / 32.0;
@@ -334,15 +336,16 @@ mod tests {
         assert_eq!(out1, out2);
         assert_eq!(out2, out3);
 
-        // The fourth clock finds the counter at 1: it reloads and flips
+        // The fourth clock finds the counter at 1: it reloads and flips,
+        // the output going from 0 to the volume or back
         let out4 = channel.clock();
-        assert_eq!(out4, -out3);
+        assert_eq!(out4, 1.0 - out3);
 
         // Every half period lasts 4 clocks
         for _ in 0..3 {
             assert_eq!(channel.clock(), out4);
         }
-        assert_eq!(channel.clock(), -out4);
+        assert_eq!(channel.clock(), 1.0 - out4);
     }
 
     #[test]
@@ -351,10 +354,11 @@ mod tests {
         channel.set_frequency(100);
         channel.set_attenuation(0);
 
-        // Not muted
-        channel.clock();
-        let output = channel.get_output();
-        assert_ne!(output, 0.0);
+        // Not muted: the first half period (100 clocks) ends at its volume
+        for _ in 0..100 {
+            channel.clock();
+        }
+        assert_eq!(channel.get_output(), 1.0);
 
         // Muted
         channel.muted = true;

@@ -365,11 +365,12 @@ fn test_integration_waveform_retrieval() {
     let waveform = psg.get_waveform(0, 256);
     assert!(!waveform.is_empty(), "Should have waveform data");
 
-    // Verify waveform has content
+    // Verify waveform has content: the square's two levels, the channel's
+    // volume and 0
     let has_positive = waveform.iter().any(|&x| x > 0.0);
-    let has_negative = waveform.iter().any(|&x| x < 0.0);
+    let has_zero = waveform.contains(&0.0);
     assert!(
-        has_positive && has_negative,
+        has_positive && has_zero,
         "Waveform should have square wave shape"
     );
 

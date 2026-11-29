@@ -12,7 +12,9 @@
 //! sample nothing moved, the stems that are the master's parts
 //! ([`StemChannel::in_master`]) add up to it by the layout's [`StemSum`];
 //! the samples where a clamp, a limiter or a mute moved the master away
-//! from that sum are the take's departures.
+//! from that sum are the take's departures, and so are those where a
+//! stem's own stages, started at rest when the stems were armed part of
+//! the way through, have not yet settled where the master's stand.
 
 use serde::Serialize;
 
@@ -255,7 +257,8 @@ pub struct StemTake {
     /// The master, stereo.
     pub master: SoundSamples,
     /// The sample frames where a clamp, a limiter or a mute moved what the
-    /// speakers get away from the stems' sum, in order.
+    /// speakers get away from the stems' sum, or where the stems' own
+    /// stages had not yet settled where the master's stand, in order.
     pub departures: Vec<SampleSpan>,
     /// The sample frames dropped since the last take, oldest first, because
     /// the recorder's bound was reached before the host took them.

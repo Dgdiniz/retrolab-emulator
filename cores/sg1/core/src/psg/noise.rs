@@ -151,7 +151,7 @@ impl NoiseChannel {
     /// transitions to true (positive edge).
     ///
     /// # Returns
-    /// Sample value in range [-1.0, 1.0], or 0.0 if muted
+    /// Sample value in range [0.0, 1.0], or 0.0 if muted
     pub fn clock(&mut self) -> f32 {
         // The counter counts down; the clock that takes it past 1 flips
         // the polarity and reloads it, so a flip comes every period
@@ -174,7 +174,7 @@ impl NoiseChannel {
     /// Get current output without clocking
     ///
     /// # Returns
-    /// Sample value in range [-1.0, 1.0], or 0.0 if muted
+    /// Sample value in range [0.0, 1.0], or 0.0 if muted
     pub fn get_output(&self) -> f32 {
         if self.muted {
             return 0.0;
@@ -182,18 +182,14 @@ impl NoiseChannel {
         self.raw_output()
     }
 
-    /// The output the channel makes, whether the debugger muted it or not.
+    /// The output the channel makes, whether the debugger muted it or not:
+    /// its volume while the LFSR's bit 0 is set, else 0, the form a tone
+    /// channel's output takes too.
     pub fn raw_output(&self) -> f32 {
-        // Get volume
-        let volume = self.get_volume();
-
-        // Get output from LFSR bit 0
-        let bit = (self.lfsr & 1) != 0;
-
-        if bit {
-            volume
+        if self.lfsr & 1 != 0 {
+            self.get_volume()
         } else {
-            -volume
+            0.0
         }
     }
 
@@ -432,9 +428,9 @@ mod tests {
             outputs.push(channel.clock());
         }
 
-        // Should have both positive and negative values
+        // Should have both the volume and 0, the two levels of the output
         let has_positive = outputs.iter().any(|&x| x > 0.0);
-        let has_negative = outputs.iter().any(|&x| x < 0.0);
+        let has_zero = outputs.contains(&0.0);
 
         // Also verify output is not always the same
         let first = outputs[0];
@@ -446,8 +442,8 @@ mod tests {
             outputs.len()
         );
         assert!(
-            has_negative,
-            "No negative values found in {} samples",
+            has_zero,
+            "No sample at 0 found in {} samples",
             outputs.len()
         );
         assert!(has_variation, "Output has no variation");
@@ -459,12 +455,14 @@ mod tests {
         channel.set_control(0x04);
         channel.set_attenuation(0);
 
-        // Not muted
-        channel.clock();
-        let output = channel.get_output();
-        assert!(output.abs() > 0.0);
+        // Not muted: the volume while the LFSR's bit 0 is set, 0 while not
+        channel.lfsr = 0x0001;
+        assert_eq!(channel.get_output(), 1.0);
+        channel.lfsr = 0x8000;
+        assert_eq!(channel.get_output(), 0.0);
 
         // Muted
+        channel.lfsr = 0x0001;
         channel.muted = true;
         assert_eq!(channel.get_output(), 0.0);
         assert_eq!(channel.clock(), 0.0);

@@ -127,6 +127,10 @@ pub struct GenesisEmulator {
     /// YM2612's at its own. Host state, not saved: a load keeps it, so the
     /// sound goes on without a click, and a reset clears it.
     master_stage: BandLimitedSteps<2>,
+    /// The console's AC coupling on the master, after its stage and before
+    /// its limiter: host state as the stage is, kept by a load, cleared by
+    /// a reset.
+    coupling: retro_core::audio::OutputFilter,
     /// The chips' records of the frame, taken at its end, and the stems the
     /// YM2612 staged beside its own (buffers kept from frame to frame).
     psg_record: Vec<(u64, crate::psg::PsgLevels)>,
@@ -318,6 +322,7 @@ impl GenesisEmulator {
             mix_sample_buf: vec![0.0; 2048],
             stage_kernel: stage_kernel.clone(),
             master_stage: BandLimitedSteps::new(stage_kernel),
+            coupling: audio::coupling(44_100),
             psg_record: Vec::with_capacity(4096),
             ym_record: Vec::with_capacity(2048),
             ym_stem_rows: Vec::new(),
