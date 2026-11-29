@@ -1359,6 +1359,12 @@ impl Ppu {
         self.overscan
     }
 
+    /// Interlace bit (`$2133` bit 0), which takes the short line away from
+    /// the frames that would have it.
+    pub fn interlace(&self) -> bool {
+        self.interlace
+    }
+
     /// Host display preference: see [`Self::show_overscan`]. When
     /// `false` (default) overscan frames are cropped to the 224-line
     /// NTSC TV window; when `true` the whole overscan frame, its 239

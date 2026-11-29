@@ -69,7 +69,7 @@ use crate::cartridge::{
     HEADER_CANDIDATES,
 };
 use crate::controller::{input_state_to_snes_pad, pad_defaults};
-use crate::scheduler::{schedule_frame_events, EventKind, TimingProfile};
+use crate::scheduler::{schedule_frame_events, EventKind, FrameLines, TimingProfile};
 use retro_core::frame::EventQueue;
 
 use debug::SpcPeekBus;
@@ -131,6 +131,15 @@ pub struct SnesEmulator {
     /// VTIME / NMITIMEN rewrite re-arms the triggers against the same
     /// frame base the events were originally placed against.
     frame_base_cycle: u64,
+    /// Master clocks from `frame_base_cycle` to where the next frame
+    /// starts: while the frame runs, its length, 4 less when it has the
+    /// short line ([`TimingProfile::has_short_line`]), so its `FrameEnd` is
+    /// queued at `frame_base_cycle + frame_cycles` and its tail arms the
+    /// next frame there; between two frames, a whole frame (the tail puts
+    /// the base a whole frame before the next frame's start). Never in a
+    /// savestate: a load reads it off the queue
+    /// ([`Self::frame_cycles_from_queue`]).
+    frame_cycles: u64,
 
     /// Host-rate audio queue (44.1 kHz `f32`, interleaved L/R). Fed each
     /// frame from the APU's native 32 kHz `i16` ring through `resampler`.
@@ -349,6 +358,7 @@ impl SnesEmulator {
             frame_count: 0,
             master_cycles: 0,
             frame_base_cycle: 0,
+            frame_cycles: timing.cycles_per_frame(),
             host_audio: HostAudioRing::with_capacity(AUDIO_RING_CAPACITY),
             resampler: Self::host_resampler(),
             apu_drain_buf: Vec::new(),
@@ -616,15 +626,21 @@ impl EmulatorCore for SnesEmulator {
         self.capture_boundary_requested = false;
         self.scheduler.reset(0);
         // Frame 0 schedules off the live overscan bit (off at the
-        // reset/power-on state); subsequent frames re-read it in
+        // reset/power-on state) and its field, 0 after the PPU's reset,
+        // so it has no short line; subsequent frames re-read both in
         // `end_of_frame_bookkeeping`.
+        let first = FrameLines {
+            base_cycle: 0,
+            short_line: self.next_frame_has_short_line(),
+        };
+        self.frame_cycles = self.timing.frame_cycles(first.short_line);
         schedule_frame_events(
             &mut self.scheduler,
             self.timing,
-            0,
+            first,
             self.bus.ppu().overscan(),
         );
-        self.arm_irq_events(0, 0);
+        self.arm_irq_events(first, 0);
         self.host_audio.clear();
         self.resampler.reset();
         self.apu_drain_buf.clear();

@@ -8,7 +8,7 @@ use wdc65816::instructions::FLAG_I;
 use super::{SnesEmulator, NMI_DELIVERY_MAX_INSNS};
 use crate::debugger::SnesEvent;
 use crate::irq::schedule_irq_events;
-use crate::scheduler::{schedule_frame_events, EventKind};
+use crate::scheduler::{schedule_frame_events, EventKind, FrameLines};
 
 /// Master clocks the auto-joypad read holds the HVBJOY busy flag
 /// (`$4212` bit 0) after it starts at V-blank. Hardware spends roughly
@@ -24,17 +24,21 @@ impl SnesEmulator {
     ///
     /// The scheduler arms every per-frame event, `VBlankStart`/NMI,
     /// `RenderPos`, `HBlankStart`, the H/V IRQ triggers, at
-    /// `frame_base_cycle + line * cycles_per_scanline + dot * 4`. The
+    /// `frame_base_cycle` plus the line's offset plus `dot * 4`, each
+    /// line after a short line 240 starting four clocks early. The
     /// CPU-visible raster counters (`$213D` OPVCT via the `$2137` SLHV
     /// latch, plus the trace V/H columns) MUST be decoded against the
-    /// same `frame_base_cycle` anchor. `frame_base_cycle` re-anchors to
-    /// the live `master_cycles` at each frame boundary and is *not* a
-    /// multiple of `cycles_per_frame`, it carries the overshoot of the
-    /// last instruction or DMA stall that crossed the boundary. Decoding
-    /// the vcounter from an absolute `master_cycles % cycles_per_frame`
-    /// grid therefore drifts away from the event timeline by that
-    /// accumulated overshoot, so the scanline a game reads from `$213D`
-    /// disagrees with the line its NMI/IRQ actually fired on. A
+    /// same `frame_base_cycle` anchor and the same lines. A frame starts
+    /// where the one before ended, its base plus its length, and the
+    /// instruction that ends a frame runs past that point by a few
+    /// clocks, which then count inside the next frame; a frame armed at
+    /// the clock instead would carry that overshoot into every frame
+    /// after it. Decoding the vcounter from an absolute
+    /// `master_cycles % cycles_per_frame` grid drifts away from the
+    /// event timeline whenever the base is not on that grid (a short
+    /// line moves it four clocks, a state of an older build carries its
+    /// overshoot), so the scanline a game reads from `$213D` would
+    /// disagree with the line its NMI/IRQ actually fired on. A
     /// vblank-paced raster routine (e.g. Chrono Trigger's per-scanline
     /// queue walk) then sees the wrong vcounter, takes the wrong branch,
     /// and the `RenderPos` handler writes the framebuffer at the wrong
@@ -42,12 +46,55 @@ impl SnesEmulator {
     /// one clock, as on the hardware, where both come from one counter.
     #[inline]
     pub(super) fn raster_position(&self, master_cycle: u64) -> (u16, u16) {
-        let cps = self.timing.cycles_per_scanline as u64;
         let scanlines = self.timing.scanlines_per_frame as u64;
         let rel = master_cycle.saturating_sub(self.frame_base_cycle);
-        let v = ((rel / cps) % scanlines) as u16;
-        let h = ((rel % cps) / 4) as u16;
-        (v, h)
+        let (line, clocks) = self.timing.line_at(rel, self.frame_has_short_line());
+        ((line % scanlines) as u16, (clocks / 4) as u16)
+    }
+
+    /// Whether the frame the base belongs to has the short line: its
+    /// length says so.
+    #[inline(always)]
+    pub(super) fn frame_has_short_line(&self) -> bool {
+        self.frame_cycles == self.timing.frame_cycles(true)
+    }
+
+    /// Whether the frame armed next has the short line, from the PPU's
+    /// field and interlace bit as they stand at its start. The field the
+    /// PPU holds then is the next frame's: it turned at the vertical blank
+    /// of the frame ending, where the console turns it at the next
+    /// frame's first line, so the two agree on every line of the next
+    /// frame up to its own vertical blank. The interlace bit is read
+    /// there too, as the overscan bit is: games set both during the
+    /// vertical blank.
+    pub(super) fn next_frame_has_short_line(&self) -> bool {
+        let ppu = self.bus.ppu();
+        self.timing.has_short_line(ppu.interlace(), ppu.field())
+    }
+
+    /// The master clocks from the frame's base to where the next frame
+    /// starts, read off the queue (a load restores the queue and the base,
+    /// not this): to the frame's own `FrameEnd` while it is queued, within
+    /// a frame of the base; once that has been handled, to where the next
+    /// frame was armed, its `VBlankEnd`, which stays queued until the next
+    /// frame opens. A state of a build that armed each frame at the clock
+    /// the instruction ending the frame left, saved between two frames,
+    /// counts that instruction's overshoot in.
+    pub(super) fn frame_cycles_from_queue(&self) -> u64 {
+        let whole = self.timing.cycles_per_frame();
+        let base = self.frame_base_cycle;
+        match self.scheduler.earliest(|kind| *kind == EventKind::FrameEnd) {
+            Some(end) if end > base && end - base <= whole => end - base,
+            Some(end) => {
+                let next_base = self
+                    .scheduler
+                    .earliest(|kind| *kind == EventKind::VBlankEnd)
+                    .filter(|&at| at > base && at < end)
+                    .unwrap_or(end.saturating_sub(whole));
+                next_base.saturating_sub(base)
+            }
+            None => whole,
+        }
     }
 
     /// Test-only convenience wrapper that dispatches an event at the live
@@ -359,20 +406,28 @@ impl SnesEmulator {
     /// rewrite never re-fires a trigger for a scanline already drawn).
     pub(super) fn reschedule_irq_events(&mut self) {
         self.scheduler.cancel_matching(EventKind::is_irq);
-        self.arm_irq_events(self.frame_base_cycle, self.master_cycles);
+        self.arm_irq_events(self.frame_lines(), self.master_cycles);
     }
 
-    /// Push the H/V IRQ events for a frame into the scheduler from the
-    /// live NMITIMEN / HTIME / VTIME register state. `min_cycle`
-    /// filters out triggers whose raster point has already passed.
-    pub(super) fn arm_irq_events(&mut self, base_cycle: u64, min_cycle: u64) {
+    /// Where the lines of the frame the base belongs to lie.
+    pub(super) fn frame_lines(&self) -> FrameLines {
+        FrameLines {
+            base_cycle: self.frame_base_cycle,
+            short_line: self.frame_has_short_line(),
+        }
+    }
+
+    /// Push the H/V IRQ events for `frame` into the scheduler from the
+    /// live NMITIMEN / HTIME / VTIME register state. `min_cycle` filters
+    /// out triggers whose raster point has already passed.
+    pub(super) fn arm_irq_events(&mut self, frame: FrameLines, min_cycle: u64) {
         let (nmitimen, htime, vtime) = {
             let regs = self.bus.system_regs();
             (regs.nmitimen(), regs.htime(), regs.vtime())
         };
         schedule_irq_events(
             &mut self.scheduler,
-            base_cycle,
+            frame,
             nmitimen,
             htime,
             vtime,
@@ -391,21 +446,21 @@ impl SnesEmulator {
     }
 
     /// Whether a frame is in progress: its end has not been handled yet,
-    /// so the `FrameEnd` it was armed with, at `frame_base_cycle` plus one
-    /// frame, is still queued. A frame call that stopped early (at a
-    /// breakpoint, at a pause, at the capture boundary), a debugger step, a
-    /// reset (frame 0 opens at cycle 0) or a savestate taken mid-frame
-    /// leaves one in progress; a frame call that ran its frame to the end
-    /// does not, since its tail armed the next frame from the cycle it
-    /// ended on. Read off the saved scheduler, so a state loaded mid-frame
-    /// goes on with its frame too.
+    /// so the `FrameEnd` it was armed with, at `frame_base_cycle` plus the
+    /// frame's length, is still queued. A frame call that stopped early
+    /// (at a breakpoint, at a pause, at the capture boundary), a debugger
+    /// step, a reset (frame 0 opens at cycle 0) or a savestate taken
+    /// mid-frame leaves one in progress; a frame call that ran its frame
+    /// to the end does not, since its tail armed the next frame at the
+    /// frame's end. Read off the saved scheduler, so a state loaded
+    /// mid-frame goes on with its frame too.
     ///
     /// The clock alone cannot tell: one instruction, a long general DMA,
     /// can carry it past both the frame's `VBlankStart` and its end, and a
     /// frame stopped at its capture boundary there is still in progress.
     pub fn frame_in_progress(&self) -> bool {
         self.scheduler.earliest(|kind| *kind == EventKind::FrameEnd)
-            == Some(self.frame_base_cycle + self.timing.cycles_per_frame())
+            == Some(self.frame_base_cycle + self.frame_cycles)
     }
 
     /// Handle the scheduler events due by the present cycle, in order.
@@ -500,9 +555,10 @@ impl SnesEmulator {
             }
             self.scheduler.give_back(events);
         }
-        if self.master_cycles >= self.frame_base_cycle + self.timing.cycles_per_frame() {
-            self.end_of_frame_bookkeeping();
-            self.frame_base_cycle = self.master_cycles;
+        if self.master_cycles >= self.frame_base_cycle + self.frame_cycles {
+            let next_frame_cycles = self.end_of_frame_bookkeeping();
+            self.frame_base_cycle += self.frame_cycles;
+            self.frame_cycles = next_frame_cycles;
             self.take_overscan_setting();
         }
     }
@@ -518,10 +574,29 @@ impl SnesEmulator {
     }
 
     /// Per-frame tail shared by every tier: advance the frame counter,
-    /// pre-schedule the next frame's events, and re-arm the H/V IRQ
-    /// triggers anchored at the current master cycle (which carries the
-    /// small overshoot from this frame's last instruction).
-    fn end_of_frame_bookkeeping(&mut self) {
+    /// pre-schedule the next frame's events at the frame's end (its base
+    /// plus its length, whatever clock the instruction that ended it
+    /// left), and arm the next frame's H/V IRQ triggers from its start.
+    /// Returns the next frame's length. The next frame opens with the next
+    /// frame call or step ([`FrameMachine::enter_frame`]).
+    ///
+    /// The instruction that ended the frame ran past its end; those clocks
+    /// count inside the next frame, as bare steps' do, so the frames keep
+    /// the console's grid. A trigger of the next frame that falls in them
+    /// is armed and taken after that instruction, where the console takes
+    /// it.
+    ///
+    /// Until then the base stands a whole frame before the next frame's
+    /// start: the frame's own base, or four clocks before it when the frame
+    /// had the short line. A build that knows no short line reads a frame
+    /// as ended once the clock is a whole frame past its base, and opens
+    /// the next one a whole frame before its queued end; standing so, a
+    /// state saved between two frames opens the next frame where it was
+    /// armed in that build too. Its own base would read as a frame still
+    /// running when the instruction that ended a short frame ran less than
+    /// four clocks past its end, and that build would then arm a second set
+    /// of events over the ones armed here.
+    fn end_of_frame_bookkeeping(&mut self) -> u64 {
         self.frame_count += 1;
         // The lines drawn next belong to the next frame: one store, made
         // whether or not anything records them.
@@ -531,13 +606,16 @@ impl SnesEmulator {
         // is on, else the region default). Games set overscan during
         // VBlank and leave it stable, so the value is settled here.
         let overscan = self.bus.ppu().overscan();
-        schedule_frame_events(
-            &mut self.scheduler,
-            self.timing,
-            self.master_cycles,
-            overscan,
-        );
-        self.arm_irq_events(self.master_cycles, self.master_cycles);
+        let next = FrameLines {
+            base_cycle: self.frame_base_cycle + self.frame_cycles,
+            short_line: self.next_frame_has_short_line(),
+        };
+        schedule_frame_events(&mut self.scheduler, self.timing, next, overscan);
+        self.arm_irq_events(next, next.base_cycle);
+        let whole = self.timing.cycles_per_frame();
+        self.frame_base_cycle = next.base_cycle.saturating_sub(whole);
+        self.frame_cycles = next.base_cycle - self.frame_base_cycle;
+        self.timing.frame_cycles(next.short_line)
     }
 }
 
@@ -557,12 +635,13 @@ impl FrameMachine for SnesEmulator {
     /// the master cycle at which the frame ends.
     ///
     /// The next frame opens where the tail of the previous one armed its
-    /// events: its queued `FrameEnd` less one frame. That is the present
-    /// cycle on every path that runs frames, since nothing runs between a
-    /// frame's tail and the next call; bare CPU steps in between (which
-    /// handle no events) are counted inside the frame, so its raster
-    /// positions still decode against the base its events were armed on.
-    /// With no `FrameEnd` queued, the frame opens at the present cycle.
+    /// events: the previous frame's end, its base plus its length, and it
+    /// ends at its own queued `FrameEnd`. The clock is at or past that
+    /// start on every path that runs frames: the instruction that ended
+    /// the previous frame, and any bare CPU steps since (which handle no
+    /// events), are counted inside the frame, so its raster positions
+    /// decode against the base its events were armed on. With no
+    /// `FrameEnd` queued, the frame opens at the present cycle.
     ///
     /// Re-anchoring a frame that is in progress would decode its armed
     /// events against the wrong base (every raster position off by the
@@ -570,8 +649,7 @@ impl FrameMachine for SnesEmulator {
     /// frame stopped at a breakpoint would run long and draw at the wrong
     /// rows; going on with it keeps the frame exactly as one run whole.
     fn enter_frame(&mut self) -> u64 {
-        let frame_cycles = self.timing.cycles_per_frame();
-        let frame_end = self.frame_base_cycle + frame_cycles;
+        let frame_end = self.frame_base_cycle + self.frame_cycles;
         // Short of the frame's end the frame is in progress: its
         // `FrameEnd` is handled only once the clock reaches it. The
         // debugger's steps come through here once an instruction, and this
@@ -581,11 +659,17 @@ impl FrameMachine for SnesEmulator {
         }
         match self.scheduler.earliest(|kind| *kind == EventKind::FrameEnd) {
             Some(end) if end == frame_end => {}
-            Some(end) => self.frame_base_cycle = end.saturating_sub(frame_cycles),
-            None => self.frame_base_cycle = self.master_cycles,
+            Some(end) => {
+                self.frame_base_cycle = frame_end;
+                self.frame_cycles = end.saturating_sub(frame_end);
+            }
+            None => {
+                self.frame_base_cycle = self.master_cycles;
+                self.frame_cycles = self.timing.cycles_per_frame();
+            }
         }
         self.take_overscan_setting();
-        self.frame_base_cycle + frame_cycles
+        self.frame_base_cycle + self.frame_cycles
     }
 
     /// The events due by the present cycle (stopping in front of the

@@ -25,7 +25,7 @@
 
 use retro_core::frame::EventQueue;
 
-use crate::scheduler::{EventKind, TimingProfile};
+use crate::scheduler::{EventKind, FrameLines, TimingProfile};
 
 /// Which raster IRQ source is armed, decoded from NMITIMEN
 /// (`$4200`) bit 5 (V) and bit 4 (H).
@@ -53,27 +53,27 @@ pub fn irq_mode(nmitimen: u8) -> IrqMode {
     }
 }
 
-/// Master cycle of a V-IRQ trigger: dot 0 of scanline `vtime`.
-pub fn v_irq_cycle(base_cycle: u64, vtime: u16, cycles_per_scanline: u64) -> u64 {
-    base_cycle + (vtime as u64) * cycles_per_scanline
+/// Master cycle of a V-IRQ trigger: dot 0 of scanline `vtime` of `frame`.
+pub fn v_irq_cycle(frame: FrameLines, vtime: u16, timing: TimingProfile) -> u64 {
+    frame.line_start(&timing, vtime)
 }
 
-/// Master cycle of an H-IRQ trigger: dot `htime` of scanline `line`
-/// (4 master clocks per dot).
-pub fn h_irq_cycle(base_cycle: u64, line: u16, htime: u16, cycles_per_scanline: u64) -> u64 {
-    base_cycle + (line as u64) * cycles_per_scanline + (htime as u64) * 4
+/// Master cycle of an H-IRQ trigger: dot `htime` of scanline `line` of
+/// `frame` (4 master clocks per dot).
+pub fn h_irq_cycle(frame: FrameLines, line: u16, htime: u16, timing: TimingProfile) -> u64 {
+    frame.line_start(&timing, line) + (htime as u64) * 4
 }
 
 /// Pre-schedule the H/V/HV IRQ events for one frame.
 ///
-/// `base_cycle` is the master clock at the top of the current frame;
-/// `min_cycle` filters out any trigger whose raster point has already
-/// passed (so a mid-frame HTIME/VTIME/NMITIMEN rewrite re-arms only
-/// the still-future triggers rather than re-firing one for a scanline
-/// the beam already crossed).
+/// `frame` is where the current frame's lines lie; `min_cycle` filters
+/// out any trigger whose raster point has already passed (so a
+/// mid-frame HTIME/VTIME/NMITIMEN rewrite re-arms only the still-future
+/// triggers rather than re-firing one for a scanline the beam already
+/// crossed).
 pub fn schedule_irq_events(
     scheduler: &mut EventQueue<EventKind>,
-    base_cycle: u64,
+    frame: FrameLines,
     nmitimen: u8,
     htime: u16,
     vtime: u16,
@@ -90,7 +90,7 @@ pub fn schedule_irq_events(
         IrqMode::Disabled => {}
         IrqMode::V => {
             if vtime < lines {
-                let at = v_irq_cycle(base_cycle, vtime, cps);
+                let at = v_irq_cycle(frame, vtime, timing);
                 if at >= min_cycle {
                     scheduler.schedule(at, EventKind::IrqV { v_target: vtime });
                 }
@@ -99,7 +99,7 @@ pub fn schedule_irq_events(
         IrqMode::H => {
             if htime_in_line {
                 for line in 0..lines {
-                    let at = h_irq_cycle(base_cycle, line, htime, cps);
+                    let at = h_irq_cycle(frame, line, htime, timing);
                     if at >= min_cycle {
                         scheduler.schedule(at, EventKind::IrqH { h_target: htime });
                     }
@@ -108,7 +108,7 @@ pub fn schedule_irq_events(
         }
         IrqMode::Hv => {
             if vtime < lines && htime_in_line {
-                let at = h_irq_cycle(base_cycle, vtime, htime, cps);
+                let at = h_irq_cycle(frame, vtime, htime, timing);
                 if at >= min_cycle {
                     scheduler.schedule(at, EventKind::IrqHV { v: vtime, h: htime });
                 }
@@ -126,6 +126,14 @@ mod tests {
 
     fn fresh() -> EventQueue<EventKind> {
         EventQueue::new()
+    }
+
+    /// A frame of whole lines starting at `base_cycle`.
+    fn whole(base_cycle: u64) -> FrameLines {
+        FrameLines {
+            base_cycle,
+            short_line: false,
+        }
     }
 
     /// The kinds of the events due by `cycle`, taken off the queue.
@@ -149,7 +157,7 @@ mod tests {
     #[test]
     fn disabled_schedules_nothing() {
         let mut s = fresh();
-        schedule_irq_events(&mut s, 0, 0x00, 0x10, 0x20, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x00, 0x10, 0x20, NTSC, 0);
         assert_eq!(s.len(), 0);
     }
 
@@ -157,7 +165,7 @@ mod tests {
     fn v_only_schedules_one_event_on_target_line() {
         let mut s = fresh();
         // V-IRQ, vtime = 0x50 (80).
-        schedule_irq_events(&mut s, 0, 0x20, 0x00, 0x50, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x20, 0x00, 0x50, NTSC, 0);
         assert_eq!(s.len(), 1);
         let at = 0x50 * CPS;
         assert_eq!(s.peek_cycle(), Some(at));
@@ -171,7 +179,7 @@ mod tests {
     fn v_only_skips_when_target_out_of_range() {
         let mut s = fresh();
         // vtime past the 262-line frame never fires.
-        schedule_irq_events(&mut s, 0, 0x20, 0x00, 300, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x20, 0x00, 300, NTSC, 0);
         assert_eq!(s.len(), 0);
     }
 
@@ -179,7 +187,7 @@ mod tests {
     fn h_only_schedules_every_scanline() {
         let mut s = fresh();
         // H-IRQ, htime = 0x20 (32 dots).
-        schedule_irq_events(&mut s, 0, 0x10, 0x20, 0x00, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x10, 0x20, 0x00, NTSC, 0);
         assert_eq!(s.len(), NTSC.scanlines_per_frame as usize);
         // First trigger is on line 0 at dot 32 = 128 master clocks.
         assert_eq!(s.peek_cycle(), Some(0x20 * 4));
@@ -189,7 +197,7 @@ mod tests {
     fn h_only_out_of_range_dot_disables() {
         let mut s = fresh();
         // htime * 4 >= cps (1364) -> 341 dots is past the line length.
-        schedule_irq_events(&mut s, 0, 0x10, 341, 0x00, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x10, 341, 0x00, NTSC, 0);
         assert_eq!(s.len(), 0);
     }
 
@@ -197,7 +205,7 @@ mod tests {
     fn hv_schedules_one_event_at_point() {
         let mut s = fresh();
         // HV: vtime = 100, htime = 0x40 (64 dots).
-        schedule_irq_events(&mut s, 0, 0x30, 0x40, 100, NTSC, 0);
+        schedule_irq_events(&mut s, whole(0), 0x30, 0x40, 100, NTSC, 0);
         assert_eq!(s.len(), 1);
         let at = 100 * CPS + 0x40 * 4;
         assert_eq!(s.peek_cycle(), Some(at));
@@ -213,7 +221,7 @@ mod tests {
         // H-IRQ every line at dot 0, but we are already 10 lines in:
         // only the future lines (10..262) are armed.
         let min = 10 * CPS;
-        schedule_irq_events(&mut s, 0, 0x10, 0x00, 0x00, NTSC, min);
+        schedule_irq_events(&mut s, whole(0), 0x10, 0x00, 0x00, NTSC, min);
         assert_eq!(s.len(), (NTSC.scanlines_per_frame as usize) - 10);
         // The earliest armed trigger is line 10.
         assert_eq!(s.peek_cycle(), Some(min));
@@ -223,7 +231,28 @@ mod tests {
     fn base_cycle_offsets_all_triggers() {
         let mut s = fresh();
         let base = 1_000_000;
-        schedule_irq_events(&mut s, base, 0x20, 0x00, 0x50, NTSC, base);
+        schedule_irq_events(&mut s, whole(base), 0x20, 0x00, 0x50, NTSC, base);
         assert_eq!(s.peek_cycle(), Some(base + 0x50 * CPS));
+    }
+
+    #[test]
+    fn the_triggers_after_a_short_line_come_four_clocks_early() {
+        let short = FrameLines {
+            base_cycle: 0,
+            short_line: true,
+        };
+        let mut s = fresh();
+        schedule_irq_events(&mut s, short, 0x20, 0x00, 241, NTSC, 0);
+        assert_eq!(s.peek_cycle(), Some(241 * CPS - 4), "V-IRQ on line 241");
+        let mut s = fresh();
+        schedule_irq_events(&mut s, short, 0x20, 0x00, 240, NTSC, 0);
+        assert_eq!(s.peek_cycle(), Some(240 * CPS), "line 240 keeps its start");
+        let mut s = fresh();
+        schedule_irq_events(&mut s, short, 0x30, 0x10, 250, NTSC, 0);
+        assert_eq!(
+            s.peek_cycle(),
+            Some(250 * CPS - 4 + 0x10 * 4),
+            "HV-IRQ on line 250"
+        );
     }
 }

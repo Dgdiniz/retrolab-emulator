@@ -137,13 +137,15 @@ pub fn run_full<M: DebugMachine>(m: &mut M) -> FrameCall {
 
 /// The step a host asks for on the main CPU, the one step of the frame
 /// loop: what is due before its instruction is handled first, as a pass
-/// of the loop handles it, then the step runs on the [`FullDebug`] tier,
-/// then what it made due is handled as the loop's passes that run no step
-/// handle it, until a deadline is ahead of the clock or the frame's end
-/// is reached, and the frame closed if it is (the next frame opens with
-/// the next step or frame call, as after a frame call). The instruction
-/// runs whatever execute breakpoint sits at it, so the next execute check
-/// is made afresh; what the step's checks find is counted, never acted on.
+/// of the loop handles it (a frame whose end that reaches is closed, and
+/// the step ends there with no instruction run), then the step runs on the
+/// [`FullDebug`] tier, then what it made due is handled as the loop's
+/// passes that run no step handle it, until a deadline is ahead of the
+/// clock or the frame's end is reached, and the frame closed if it is (the
+/// next frame opens with the next step or frame call, as after a frame
+/// call). The instruction runs whatever execute breakpoint sits at it, so
+/// the next execute check is made afresh; what the step's checks find is
+/// counted, never acted on.
 /// A host step never asks for the capture boundary, and a frame held there
 /// is left first, as the loop leaves it.
 pub fn host_step<M: DebugMachine>(m: &mut M) -> StepResult {
@@ -155,12 +157,17 @@ pub fn host_step<M: DebugMachine>(m: &mut M) -> StepResult {
 fn step_on_full<M: DebugMachine>(m: &mut M) -> StepResult {
     let mut tier = FullDebug;
     let frame_end = m.enter_step(&mut tier);
-    let frame_end = handle_due_before_step(m, &mut tier, frame_end);
-    let mut run = m.begin_run();
-    let stepped = m.machine_step(&mut run, &mut tier);
-    m.end_run(run);
-    m.debug_state_mut().forget_checked(MAIN_CPU);
-    handle_due_after_step(m, &mut tier, frame_end);
+    let stepped = match handle_due_before_step(m, &mut tier, frame_end) {
+        Some(frame_end) => {
+            let mut run = m.begin_run();
+            let stepped = m.machine_step(&mut run, &mut tier);
+            m.end_run(run);
+            m.debug_state_mut().forget_checked(MAIN_CPU);
+            handle_due_after_step(m, &mut tier, frame_end);
+            stepped
+        }
+        None => None,
+    };
     if m.armed() {
         m.debug_state_mut().clear_stop();
     }
@@ -177,28 +184,33 @@ fn step_on_full<M: DebugMachine>(m: &mut M) -> StepResult {
 
 /// Before a host step's instruction, what a pass of the frame loop handles
 /// before it: everything due while the deadline is not ahead of the clock
-/// (the events a frame's close armed at the present cycle, the ones an
-/// earlier handler's time brought due), once for a core whose step keeps
-/// its own timetable; a frame whose end that reaches is closed and the
-/// next opened. Returns the frame's end, the new frame's when one opened.
+/// (the events that came due before the frame opened, the ones an earlier
+/// handler's time brought due), once for a core whose step keeps its own
+/// timetable. Returns the frame's end, or `None` when that handling reached
+/// it: the frame is closed and the step ends there, running no
+/// instruction, as a frame call that reaches its frame's end before an
+/// instruction closes the frame and returns (one instruction can run past
+/// more than one frame's end, a long transfer past two, and the frames it
+/// ran past end as soon as they open). The next step or frame call opens
+/// the next frame, so the machine at a frame's end is the same either way.
 fn handle_due_before_step<M: FrameMachine, H: StepHooks<M>>(
     m: &mut M,
     hooks: &mut H,
-    mut frame_end: u64,
-) -> u64 {
+    frame_end: u64,
+) -> Option<u64> {
     let mut once = m.next_deadline(frame_end).is_none();
     while once || m.next_deadline(frame_end).is_some_and(|due| due <= m.now()) {
         once = false;
         match m.handle_due(frame_end, hooks) {
             Due::FrameEnd => {
                 m.close_frame();
-                frame_end = m.enter_frame();
+                return None;
             }
             Due::Held => break,
             Due::Continue => {}
         }
     }
-    frame_end
+    Some(frame_end)
 }
 
 /// After a host step's instruction, what it made due, as the loop's passes

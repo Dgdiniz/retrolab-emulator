@@ -16,7 +16,7 @@ use retro_core::savestate::RomCheck;
 use retro_core::{Breakpoint, BreakpointType, EmulatorCore, ExecutionMode};
 use snes1_core::apu::Apu;
 use snes1_core::debugger::snes_events;
-use snes1_core::{SnesEmulator, SnesSnapshotConsole};
+use snes1_core::{SnesEmulator, SnesSnapshotConsole, TimingProfile};
 
 // -------------------------------------------------------------
 // The program
@@ -88,6 +88,26 @@ const LONG_DMA_RESET_CODE: [u8; 64] = [
 fn loaded_long_dma() -> SnesEmulator {
     let mut emu = SnesEmulator::new();
     emu.load_rom(&build_rom_with(&LONG_DMA_RESET_CODE))
+        .expect("the program loads");
+    emu
+}
+
+/// [`LONG_DMA_RESET_CODE`] with the copy started three times, back to back
+/// (each 64 KiB from where the one before left off, about a frame and a
+/// half): the third copy runs past two frames' ends, so the frame between
+/// them ends as soon as it opens.
+fn loaded_three_long_dmas() -> SnesEmulator {
+    let start = [0xA9, 0x01, 0x8D, 0x0B, 0x42];
+    let at = LONG_DMA_RESET_CODE
+        .windows(start.len())
+        .position(|w| w == start)
+        .expect("the code starts the copy")
+        + start.len();
+    let mut code = LONG_DMA_RESET_CODE[..at].to_vec();
+    code.extend_from_slice(&[0x8D, 0x0B, 0x42, 0x8D, 0x0B, 0x42]); // STA $420B twice more
+    code.extend_from_slice(&LONG_DMA_RESET_CODE[at..]);
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&build_rom_with(&code))
         .expect("the program loads");
     emu
 }
@@ -362,6 +382,41 @@ fn the_rest_of_a_split_batch_runs_before_what_came_due_since() {
 }
 
 #[test]
+fn host_steps_reach_the_state_frames_reach_past_a_frame_one_copy_ran_past() {
+    // The third copy ends past two frames' ends: the frame call that opens
+    // the frame between them closes it before any instruction, and so does
+    // the host step, which ends there with no instruction run.
+    let mut by_frames = loaded_three_long_dmas();
+    let mut by_steps = loaded_three_long_dmas();
+    let mut closed_at_its_opening = 0;
+    let mut steps_running_none = 0;
+    for frame in 1..=6u64 {
+        let before = by_frames.master_cycles();
+        by_frames.run_frame();
+        if by_frames.master_cycles() == before {
+            closed_at_its_opening += 1;
+        }
+        while by_steps.frame_count() < frame {
+            // An NMI's entry runs no instruction either, but takes cycles.
+            let step = by_steps.step_cpu(0);
+            if !step.instruction_executed && step.cycles == 0 {
+                steps_running_none += 1;
+            }
+        }
+        assert_eq!(
+            by_steps.state_hash(),
+            by_frames.state_hash(),
+            "frame {frame}: host steps reach the state the frames reach"
+        );
+    }
+    assert_eq!(closed_at_its_opening, 1, "one frame ended as it opened");
+    assert_eq!(
+        steps_running_none, 1,
+        "and one step closed it, running nothing"
+    );
+}
+
+#[test]
 fn a_step_from_a_boundary_past_the_frames_end_closes_the_frame() {
     let mut stepped = loaded_long_dma();
     let mut whole = loaded_long_dma();
@@ -618,7 +673,11 @@ fn bare_steps_between_frames_count_inside_the_next_frame() {
     // and keep closing frames after it.
     let mut emu = loaded();
     emu.run_frame();
-    let armed_end = emu.master_cycles() + 262 * 1364;
+    // The second frame was armed where the first ended, on the frames'
+    // grid: it ends after the two frames' lengths, the second (field 1)
+    // with the short line, and the third (field 0) is whole.
+    let ntsc = TimingProfile::NTSC;
+    let armed_end = ntsc.frame_cycles(false) + ntsc.frame_cycles(true);
     for _ in 0..50 {
         emu.step_without_events();
     }
@@ -633,7 +692,7 @@ fn bare_steps_between_frames_count_inside_the_next_frame() {
     }
     assert!(emu.master_cycles() >= armed_end);
     while emu.frame_count() < 3 {
-        assert!(emu.master_cycles() < armed_end + 2 * 262 * 1364);
+        assert!(emu.master_cycles() < armed_end + ntsc.frame_cycles(false));
         emu.step_cpu(0);
     }
     assert_eq!(program_frame_count(&mut emu), 3, "an NMI every frame");

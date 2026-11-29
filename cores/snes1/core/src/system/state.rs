@@ -58,6 +58,7 @@ impl SnesEmulator {
         self.irq_read_early = None;
         self.master_cycles = payload.master_cycles;
         self.frame_base_cycle = payload.frame_base_cycle;
+        self.frame_cycles = self.frame_cycles_from_queue();
         self.frame_count = payload.frame_count;
         // The PPU dropped its line table with the memory it described; the
         // lines drawn next belong to the frame after the ones finished.

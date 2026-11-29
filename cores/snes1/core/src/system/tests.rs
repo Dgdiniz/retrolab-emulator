@@ -23,7 +23,8 @@ fn display_info_matches_snes_geometry() {
     let display = emu.get_display_info();
     assert_eq!(display.width, 256);
     assert_eq!(display.height, 224);
-    assert!((display.refresh_rate - 60.0985).abs() < 1e-4);
+    // fullsnes: 60.09880627 Hz, half the frames having the short line.
+    assert!((display.refresh_rate - 60.0988).abs() < 1e-4);
 }
 
 #[test]
@@ -32,7 +33,7 @@ fn display_info_refresh_rate_follows_pal_region() {
     emu.set_region_str("pal").unwrap();
     assert!((emu.get_display_info().refresh_rate - 50.0070).abs() < 1e-4);
     emu.set_region_str("ntsc").unwrap();
-    assert!((emu.get_display_info().refresh_rate - 60.0985).abs() < 1e-4);
+    assert!((emu.get_display_info().refresh_rate - 60.0988).abs() < 1e-4);
 }
 
 #[test]
@@ -1245,4 +1246,183 @@ fn the_third_cpu_reports_its_own_clock() {
         secondary_cpu_info(ExpansionChipType::CX4).clock_speed,
         20_000_000
     );
+}
+
+/// The cycle of the queued `FrameEnd` the machine holds.
+fn queued_frame_end(emu: &SnesEmulator) -> Option<u64> {
+    emu.scheduler.earliest(|kind| *kind == EventKind::FrameEnd)
+}
+
+/// Each frame starts where the one before ended, its base plus its length,
+/// whatever clock the instruction that ended it left: the frames keep the
+/// console's grid, and on NTSC with interlace off the frames whose field is
+/// 1, every other one from the second, are four clocks short.
+#[test]
+fn the_frames_keep_the_console_s_grid_and_every_other_one_is_short() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    let ntsc = TimingProfile::NTSC;
+    let length = |frame: u64| ntsc.frame_cycles(frame % 2 == 1);
+    let mut start = 0;
+    for frame in 0..10u64 {
+        assert_eq!(
+            queued_frame_end(&emu),
+            Some(start + length(frame)),
+            "frame {frame}"
+        );
+        emu.run_frame();
+        start += length(frame);
+        assert!(
+            (start..start + 200).contains(&emu.master_cycles()),
+            "after frame {frame} the clock ({}) is within an instruction of the frame's end ({start})",
+            emu.master_cycles()
+        );
+        assert!(!emu.frame_in_progress());
+    }
+    assert_eq!(start, 5 * 357_368 + 5 * 357_364);
+}
+
+/// On a frame with the short line, line 240 is 1,360 clocks: the raster
+/// position after it reads one line on four clocks early, and the events of
+/// the lines after it are armed there.
+#[test]
+fn the_lines_after_a_short_line_240_come_four_clocks_early() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    emu.run_frame();
+    // The next frame (field 1) has the short line, and opens with a step.
+    emu.step_cpu(0);
+    assert!(emu.frame_has_short_line());
+    let base = emu.frame_base_cycle;
+    assert_eq!(base, 357_368);
+    assert_eq!(emu.raster_position(base + 240 * 1364 + 1359), (240, 339));
+    assert_eq!(emu.raster_position(base + 240 * 1364 + 1360), (241, 0));
+    assert_eq!(emu.raster_position(base + 261 * 1364 - 4), (261, 0));
+    assert_eq!(queued_frame_end(&emu), Some(base + 357_364));
+    let hblank_241 = emu
+        .scheduler
+        .cycles_of(|kind| *kind == EventKind::HBlankStart)
+        .into_iter()
+        .filter(|&at| at > base + 241 * 1364 - 4)
+        .min();
+    assert_eq!(hblank_241, Some(base + 241 * 1364 - 4 + 274 * 4));
+}
+
+/// With interlace on, no frame has the short line.
+#[test]
+fn interlace_takes_the_short_line_away() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    emu.bus.write(0x00_2133, 0x01);
+    emu.run_frame();
+    assert_eq!(
+        queued_frame_end(&emu),
+        Some(2 * 357_368),
+        "frame 1 is whole"
+    );
+}
+
+/// PAL's frames are 312 whole lines: PAL has no short line.
+#[test]
+fn a_pal_frame_has_no_short_line() {
+    let mut emu = SnesEmulator::new();
+    emu.set_region_str("pal").unwrap();
+    for frame in 1..=4u64 {
+        emu.run_frame();
+        assert_eq!(queued_frame_end(&emu), Some((frame + 1) * 425_568));
+    }
+}
+
+/// A state saved between two frames holds the next frame's events, armed on
+/// the grid; a load reads the frame's length off them, and the machine goes
+/// on as the one that saved it.
+#[test]
+fn a_state_saved_between_two_frames_goes_on_on_the_grid() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    for _ in 0..2 {
+        emu.run_frame();
+    }
+    let saved = emu.save_state();
+    let mut loaded = SnesEmulator::new();
+    loaded.load_rom(&boot_counting_rom()).expect("loads");
+    loaded
+        .load_state(&saved, RomCheck::SameRom)
+        .expect("the state loads");
+    // Between two frames the base stands a whole frame before the next
+    // frame's start (frame 1 had the short line: four clocks before its own).
+    assert_eq!(loaded.frame_base_cycle, 357_368 - 4);
+    assert_eq!(loaded.frame_cycles, 357_368);
+    for _ in 0..3 {
+        emu.run_frame();
+        loaded.run_frame();
+        assert_eq!(loaded.state_hash(), emu.state_hash());
+    }
+}
+
+/// Between two frames the base stands a whole frame before the next frame's
+/// start, whatever the frame that ended: a build that knows no short line
+/// reads the frame as ended (the clock a whole frame past the base) and
+/// opens the next a whole frame before its queued end, where it was armed.
+/// Its own base, after a short frame whose last instruction ran less than
+/// four clocks past its end, would read as a frame still running.
+#[test]
+fn between_two_frames_the_base_stands_a_whole_frame_before_the_next() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    let whole = 357_368u64;
+    let mut next_start = 0;
+    for frame in 0..6u64 {
+        emu.run_frame();
+        next_start += TimingProfile::NTSC.frame_cycles(frame % 2 == 1);
+        let saved = emu.capture_save_state();
+        assert_eq!(
+            saved.frame_base_cycle + whole,
+            next_start,
+            "after frame {frame}"
+        );
+        assert!(saved.master_cycles >= saved.frame_base_cycle + whole);
+        let next_end = queued_frame_end(&emu).unwrap();
+        assert_eq!(
+            next_end - next_start,
+            TimingProfile::NTSC.frame_cycles(frame % 2 == 0)
+        );
+        assert!(!emu.frame_in_progress());
+    }
+}
+
+/// A state of a build that armed each frame at the clock the instruction
+/// ending the frame left, saved between two frames: its next frame's events
+/// sit past the grid by that instruction's overshoot. The next frame opens
+/// where they were armed, and its own end arms the one after on the grid.
+/// (Interlace is on, so the next frame is whole in both builds.)
+#[test]
+fn a_state_armed_at_the_clock_opens_its_next_frame_where_it_was_armed() {
+    let mut emu = SnesEmulator::new();
+    emu.load_rom(&boot_counting_rom()).expect("loads");
+    emu.bus.write(0x00_2133, 0x01);
+    emu.run_frame();
+    let mut payload = emu.capture_save_state();
+    // That build's tail ran at the clock, here put ten clocks further on.
+    payload.master_cycles += 10;
+    let armed_at = payload.master_cycles;
+    let shift = armed_at - 357_368;
+    assert!(shift >= 10);
+    for event in payload.scheduler.events.iter_mut() {
+        event.at_cycle += shift;
+    }
+    emu.restore_payload(payload);
+    assert_eq!(
+        emu.frame_cycles, armed_at,
+        "to where the next frame was armed"
+    );
+    assert!(!emu.frame_in_progress());
+    emu.step_cpu(0);
+    assert_eq!(emu.frame_base_cycle, armed_at);
+    assert_eq!(emu.frame_cycles, 357_368);
+    assert!(emu.frame_in_progress());
+    while emu.frame_count() < 2 {
+        emu.step_cpu(0);
+    }
+    assert_eq!(queued_frame_end(&emu), Some(armed_at + 2 * 357_368));
 }

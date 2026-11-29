@@ -201,24 +201,27 @@ fn lorom_runs_60_frames_without_panic() {
         emu.run_frame();
     }
     assert_eq!(emu.frame_count(), 60);
-    // 60 frames at NTSC ~ 60 * 357368 = 21_442_080 master clocks.
-    // A frame ends on an instruction boundary, so it overshoots by
-    // at most one instruction's worth of master clocks, and
-    // master_cycles >= the floor.
-    let floor = 60 * TimingProfile::NTSC.cycles_per_frame();
+    // 60 frames at NTSC with interlace off: the 30 of field 0 whole,
+    // 357_368 master clocks, the 30 of field 1 with the short line,
+    // 357_364. Each frame starts where the one before ended, so the
+    // instruction that ends a frame runs past its end into the next
+    // frame and the overshoot never adds up: the clock stands past the
+    // 60 frames by one instruction at most.
+    let ntsc = TimingProfile::NTSC;
+    let floor = 30 * ntsc.frame_cycles(false) + 30 * ntsc.frame_cycles(true);
+    assert_eq!(floor, 21_441_960);
     assert!(
         emu.master_cycles() >= floor,
         "master_cycles ({}) must be >= {floor}",
         emu.master_cycles()
     );
-    // Hard upper bound: floor + (60 * max-instruction-overshoot),
-    // allowing a generous 200 master clocks a frame = floor + 12000.
+    // One instruction past it at most: a generous 200 master clocks.
     // Real BRA-only ROM is much tighter than that (a BRA from slow
     // ROM is 22 master clocks: two 8-clock fetches and one 6-clock
     // internal cycle).
     assert!(
-        emu.master_cycles() < floor + 60 * 200,
-        "master_cycles ({}) overshot the budget unreasonably",
+        emu.master_cycles() < floor + 200,
+        "master_cycles ({}) overshot the frames' end by more than an instruction",
         emu.master_cycles()
     );
 }
