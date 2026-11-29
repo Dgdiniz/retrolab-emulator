@@ -1433,3 +1433,56 @@ mod expansion {
         assert!(!plain_bus.cart_has_irq(), "a plain cart never asserts IRQ");
     }
 }
+
+/// The DRAM refresh pause at the bus: a read whose cycle reaches the pause's
+/// point before its last four clocks waits for it, and so is made forty
+/// clocks later; one that reaches it only in those clocks is made first,
+/// the pause after it. A `$4211` read (6 clocks) sees an IRQ due at the
+/// pause's end only when it waited.
+#[test]
+fn a_read_waits_for_the_refresh_its_cycle_reaches_before_its_data() {
+    for (due, waited) in [(0, true), (2, true), (3, false), (6, false)] {
+        let mut bus = SnesBus::new();
+        bus.set_apu_cycle(0);
+        bus.set_next_irq_cycle(Some(6 + REFRESH_PENALTY_CYCLES));
+        bus.set_refresh_due(due);
+        bus.begin_cpu_instruction();
+        let timeup = bus.read(0x00_4211);
+        assert_eq!(timeup & 0x80 != 0, waited, "pause due {due} clocks in");
+        assert_eq!(
+            bus.take_cpu_instruction_cost(),
+            (6 + REFRESH_PENALTY_CYCLES, 1)
+        );
+        assert!(bus.take_refresh_taken(), "the pause is the instruction's");
+    }
+    // Due after the read's cycle: the read is made at once, the pause left
+    // for what follows.
+    let mut bus = SnesBus::new();
+    bus.set_refresh_due(7);
+    bus.begin_cpu_instruction();
+    bus.read(0x00_4211);
+    assert_eq!(bus.take_cpu_instruction_cost(), (6, 1));
+    assert!(!bus.take_refresh_taken());
+}
+
+/// A write whose cycle reaches the pause's point waits for it; one pause
+/// an instruction, however many accesses reach the point.
+#[test]
+fn a_write_waits_for_the_refresh_its_cycle_reaches() {
+    let mut bus = SnesBus::new();
+    bus.set_refresh_due(6);
+    bus.begin_cpu_instruction();
+    bus.write(0x00_2100, 0x80);
+    bus.write(0x00_2100, 0x80);
+    assert_eq!(
+        bus.take_cpu_instruction_cost(),
+        (6 + REFRESH_PENALTY_CYCLES + 6, 2)
+    );
+    assert!(bus.take_refresh_taken());
+    let mut bus = SnesBus::new();
+    bus.set_refresh_due(7);
+    bus.begin_cpu_instruction();
+    bus.write(0x00_2100, 0x80);
+    assert_eq!(bus.take_cpu_instruction_cost(), (6, 1));
+    assert!(!bus.take_refresh_taken());
+}

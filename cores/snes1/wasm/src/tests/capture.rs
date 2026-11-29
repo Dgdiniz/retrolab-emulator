@@ -1308,7 +1308,7 @@ fn the_frame_writes_read_as_before() {
         "null",
         concat!(
             "{dropped: 0, records: Uint32Array(len 1384, ",
-            "fnv1a64 0xdd14b02ef3df3a23), wordsPerRecord: 8}",
+            "fnv1a64 0x898e8796cde45c34), wordsPerRecord: 8}",
         ),
         concat!(
             "{dropped: 0, records: Uint32Array(len 0, fnv1a64 0xcbf29ce484222325), ",

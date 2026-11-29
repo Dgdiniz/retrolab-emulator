@@ -1426,3 +1426,169 @@ fn a_state_armed_at_the_clock_opens_its_next_frame_where_it_was_armed() {
     }
     assert_eq!(queued_frame_end(&emu), Some(armed_at + 2 * 357_368));
 }
+
+/// The DRAM refresh holds the CPU 40 master clocks once a line, at 538
+/// clocks into the first line after a reset and 538 and 534 by turns after
+/// it (Anomie's timing document): of a sled of `NOP`s (14 clocks each, an
+/// 8-clock fetch from work RAM and a 6-clock internal cycle), one a line
+/// takes 54, the one whose cycles reach the pause's point.
+#[test]
+fn the_refresh_holds_the_cpu_40_clocks_once_a_line() {
+    let mut emu = SnesEmulator::new();
+    emu.reset();
+    for i in 0..0x0800u32 {
+        emu.bus.write(0x00_0200 + i, 0xEA);
+    }
+    emu.cpu.pbr = 0;
+    emu.cpu.pc = 0x0200;
+    let mut paused_at = Vec::new();
+    while emu.master_cycles < 3 * 1364 {
+        let start = emu.master_cycles;
+        match emu.step_without_events().cycles {
+            14 => {}
+            54 => paused_at.push(start),
+            other => panic!("a NOP from {start} took {other} clocks"),
+        }
+    }
+    let points = [538, 1364 + 534, 2 * 1364 + 538];
+    assert_eq!(paused_at.len(), points.len(), "one pause a line");
+    for (start, point) in paused_at.into_iter().zip(points) {
+        assert!(
+            (start..=start + 14).contains(&point),
+            "the NOP from {start} reaches the point at {point}"
+        );
+    }
+}
+
+/// A general DMA is held by the refresh too, once for every line it runs
+/// into (the SNESdev wiki counts DMA on 1,324 clocks a line; bsnes-plus's
+/// traces show the pauses in a transfer's length): 4,096 bytes from work
+/// RAM after a `STA $420B` (30 clocks) take their 8 clocks a byte and 16 of
+/// overhead plus 40 for each refresh point they reach.
+#[test]
+fn a_dma_pauses_for_the_refresh_of_every_line_it_runs_into() {
+    let mut emu = SnesEmulator::new();
+    emu.reset();
+    // Channel 0: one register, A to B, from $00:1000 to $2104, 4,096 bytes.
+    for (register, value) in [
+        (0x4300, 0x00),
+        (0x4301, 0x04),
+        (0x4302, 0x00),
+        (0x4303, 0x10),
+        (0x4304, 0x00),
+        (0x4305, 0x00),
+        (0x4306, 0x10),
+    ] {
+        emu.bus.write(register, value);
+    }
+    // STA $420B, A = 1.
+    for (i, byte) in [0x8D, 0x0B, 0x42].into_iter().enumerate() {
+        emu.bus.write(0x00_0200 + i as u32, byte);
+    }
+    emu.cpu.pbr = 0;
+    emu.cpu.pc = 0x0200;
+    emu.cpu.c = 0x0001;
+    let store = 30u64;
+    let transfer = 8 + 8 + 8 * 4096;
+    // The refresh points the transfer reaches, its own clocks and the
+    // pauses before each counted: lines of frame 0, 1,364 clocks each.
+    let mut pauses = 0;
+    let mut line = 0;
+    loop {
+        let point = crate::scheduler::refresh_point(line * 1364);
+        line += 1;
+        if point < store {
+            continue;
+        }
+        if point > store + transfer + pauses {
+            break;
+        }
+        pauses += crate::scheduler::REFRESH_PENALTY_CYCLES;
+    }
+    assert_eq!(
+        pauses,
+        25 * 40,
+        "the transfer runs into 25 lines' refreshes"
+    );
+    let step = emu.step_without_events();
+    assert_eq!(step.cycles as u64, store + transfer + pauses);
+}
+
+/// The refresh keeps nothing in a savestate: its place follows from the
+/// line's start. A state saved part of the way through a line, a few clocks
+/// before its pause, goes on taking the same pauses as the machine that saved
+/// it.
+#[test]
+fn a_state_saved_before_a_refresh_takes_it_where_the_saver_does() {
+    let mut emu = SnesEmulator::new();
+    emu.reset();
+    for i in 0..0x0800u32 {
+        emu.bus.write(0x00_0200 + i, 0xEA);
+    }
+    emu.cpu.pbr = 0;
+    emu.cpu.pc = 0x0200;
+    while emu.master_cycles + 14 < 1364 + 534 {
+        emu.step_without_events();
+    }
+    let saved = emu.save_state();
+    let mut loaded = SnesEmulator::new();
+    loaded.load_state(&saved, RomCheck::SameRom).expect("loads");
+    for _ in 0..400 {
+        assert_eq!(
+            loaded.step_without_events().cycles,
+            emu.step_without_events().cycles
+        );
+    }
+    assert_eq!(loaded.master_cycles, emu.master_cycles);
+}
+
+/// A HDMA transfer waits for the refresh as a general DMA does when its
+/// time runs over a refresh point. At its own dot one never does; a
+/// trigger a long general DMA deferred runs late, past where the CPU
+/// stands, and can. Either way the refresh the machine takes next stays
+/// the first one at or after the clock, the one a load works out, so a
+/// state saved after such a transfer goes on as its saver does.
+#[test]
+fn a_late_hdma_transfer_waits_for_the_refresh_it_runs_over() {
+    use crate::scheduler::{refresh_point, REFRESH_PENALTY_CYCLES};
+    // The clocks a line's transfer takes from `clock`, and the refresh the
+    // machine takes next after it.
+    let transfer_from = |clock: u64| {
+        let mut emu = SnesEmulator::new();
+        emu.reset();
+        // Channel 0: one register, A to B, to $2121, its table at $00:1000
+        // (one line, then the end).
+        for (register, value) in [
+            (0x4300, 0x00),
+            (0x4301, 0x21),
+            (0x4302, 0x00),
+            (0x4303, 0x10),
+            (0x4304, 0x00),
+        ] {
+            emu.bus.write(register, value);
+        }
+        for (i, byte) in [0x01u8, 0x00, 0x00].into_iter().enumerate() {
+            emu.bus.write(0x00_1000 + i as u32, byte);
+        }
+        emu.bus.write(0x420C, 0x01);
+        let base = emu.frame_base_cycle;
+        emu.handle_event_at(base + 6 * 4, EventKind::HdmaInit, &mut ());
+        emu.master_cycles = clock;
+        emu.aim_bus_refresh();
+        emu.handle_event_at(base + 276 * 4, EventKind::HdmaTrigger, &mut ());
+        assert!(emu.bus_refresh_target > emu.master_cycles);
+        (emu.master_cycles - clock, emu.bus_refresh_target)
+    };
+    let line = emu_line_start(5);
+    let point = refresh_point(line);
+    let (clear, _) = transfer_from(point + 100);
+    let (over, next) = transfer_from(point - 4);
+    assert!(clear > 4, "the transfer takes its clocks");
+    assert_eq!(over, clear + REFRESH_PENALTY_CYCLES);
+    assert_eq!(next, refresh_point(emu_line_start(6)));
+}
+
+/// The master clock line `line` of the first frame after a reset starts at.
+fn emu_line_start(line: u64) -> u64 {
+    line * TimingProfile::NTSC.cycles_per_scanline as u64
+}

@@ -9,6 +9,7 @@ use wdc65816::instructions::FLAG_I;
 
 use super::SnesEmulator;
 use crate::debugger::SnesEvent;
+use crate::scheduler::REFRESH_PENALTY_CYCLES;
 
 impl SnesEmulator {
     /// Mirror the level-triggered IRQ line into the CPU before a step. The
@@ -121,9 +122,14 @@ impl SnesEmulator {
         // accesses.
         //
         // A `$4211` read inside the instruction sees an IRQ that rises
-        // before it, so the bus is told where the next one falls.
+        // before it, so the bus is told where the next one falls; and an
+        // access the DRAM refresh reaches waits for it, so the bus is told
+        // where that begins.
+        let start = self.master_cycles;
         self.bus
             .set_next_irq_cycle(self.irq_cycles.front().copied());
+        self.bus
+            .set_refresh_due(self.bus_refresh_target.saturating_sub(start));
         self.bus.begin_cpu_instruction();
         hooks.chip_start("65C816");
         let cpu_cycles = self.cpu.step(&mut self.bus);
@@ -134,15 +140,23 @@ impl SnesEmulator {
         }
         let internal = (cpu_cycles as u64).saturating_sub(accesses as u64);
         let mut delta = access_mclks + internal * 6;
+        // The refresh an access reached is in the accesses' cost; one the
+        // instruction's last internal cycles reach is taken after them.
+        if self.bus.take_refresh_taken() {
+            self.aim_next_bus_refresh();
+        }
+        delta += self.bus_refresh_penalty(start, delta);
         // General DMA is deferred to the instruction boundary: a `$420B`
         // write only flagged a pending channel mask. Run the whole block
         // now and fold the stolen master-cycles into this step's cost so
         // the scheduler timeline and the frame budget both observe the
-        // CPU stall.
+        // CPU stall; the refresh pauses the transfer too, once for every
+        // line it runs into.
         let dma_mask = self.bus.take_pending_general_dma();
         if dma_mask != 0 {
             hooks.chip_start("DMA");
-            delta += self.bus.run_general_dma(dma_mask);
+            let transfer = self.bus.run_general_dma(dma_mask);
+            delta += transfer + self.bus_refresh_penalty(start + delta, transfer);
             hooks.chip_finish(0);
             // A general-DMA block just ran: match a `DmaStart` event
             // breakpoint for the whole `$420B` write, and a `DmaDone` for
@@ -217,6 +231,28 @@ impl SnesEmulator {
             hooks.chip_finish(0);
         }
         delta
+    }
+
+    /// The DRAM refresh pauses a span of the CPU's or a DMA's time reaches:
+    /// 40 master clocks for each refresh point from `start` to the span's
+    /// end, `span` clocks of its own work plus the pauses it takes (a
+    /// point reached as the span ends is taken too, as the 5A22 takes a
+    /// pause at the end of the cycle that reaches its point). Moves the
+    /// refresh taken next on. The Mega Drive's 68000 pays the same kind of
+    /// penalty for its own refresh, with its own arithmetic.
+    pub(super) fn bus_refresh_penalty(&mut self, start: u64, span: u64) -> u64 {
+        let mut pauses = 0;
+        while self.bus_refresh_target <= start + span + pauses {
+            pauses += REFRESH_PENALTY_CYCLES;
+            self.aim_next_bus_refresh();
+        }
+        pauses
+    }
+
+    /// The refresh after the one just taken: the next line's.
+    fn aim_next_bus_refresh(&mut self) {
+        self.bus_refresh_target =
+            self.refresh_point_at_or_after(self.bus_refresh_target + REFRESH_PENALTY_CYCLES);
     }
 
     /// Run one 65C816 step and nothing else: no scheduler event is

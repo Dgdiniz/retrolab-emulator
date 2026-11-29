@@ -140,6 +140,12 @@ pub struct SnesEmulator {
     /// savestate: a load reads it off the queue
     /// ([`Self::frame_cycles_from_queue`]).
     frame_cycles: u64,
+    /// The master clock at which the next DRAM refresh pause begins, the
+    /// one the CPU or a DMA takes next ([`Self::bus_refresh_penalty`]).
+    /// Never in a savestate: its place follows from the line's start, and a
+    /// load, a reset or a frame opening on a new base aims it again
+    /// ([`Self::aim_bus_refresh`]).
+    bus_refresh_target: u64,
 
     /// Host-rate audio queue (44.1 kHz `f32`, interleaved L/R). Fed each
     /// frame from the APU's native 32 kHz `i16` ring through `resampler`.
@@ -359,6 +365,7 @@ impl SnesEmulator {
             master_cycles: 0,
             frame_base_cycle: 0,
             frame_cycles: timing.cycles_per_frame(),
+            bus_refresh_target: crate::scheduler::refresh_point(0),
             host_audio: HostAudioRing::with_capacity(AUDIO_RING_CAPACITY),
             resampler: Self::host_resampler(),
             apu_drain_buf: Vec::new(),
@@ -634,6 +641,7 @@ impl EmulatorCore for SnesEmulator {
             short_line: self.next_frame_has_short_line(),
         };
         self.frame_cycles = self.timing.frame_cycles(first.short_line);
+        self.aim_bus_refresh();
         schedule_frame_events(
             &mut self.scheduler,
             self.timing,

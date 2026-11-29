@@ -58,6 +58,26 @@ pub const SHORT_LINE: u16 = 240;
 /// everything it holds before its end keeping its place.
 pub const SHORT_LINE_LACK: u64 = 4;
 
+/// Master clocks the 5A22 holds the CPU, and a DMA it runs, once a line
+/// while the work RAM refreshes (Anomie's timing document; fullsnes, which
+/// measured it, "effectively making the CPU around 3% slower"; the SNESdev
+/// wiki, whose DMA bandwidth counts 1,324 clocks a line).
+pub const REFRESH_PENALTY_CYCLES: u64 = 40;
+
+/// The master clock at which the refresh of the line starting at
+/// `line_start` begins. Anomie's timing document: 538 clocks into the first
+/// line after a reset, and thereafter the multiple of 8 clocks after the
+/// one before that comes closest to 536 clocks into its line. Every refresh
+/// therefore begins on a master clock 2 more than a multiple of 8, counted
+/// from the reset, and the lines of 1,364 clocks have it 538 and 534 clocks
+/// in by turns. A line that starts elsewhere (a state of a build whose
+/// frames were not on the grid) takes the point of the same rule.
+pub const fn refresh_point(line_start: u64) -> u64 {
+    // Of the clocks 532 to 539 into the line, the one 2 more than a
+    // multiple of 8.
+    line_start + 532 + (14 - line_start % 8) % 8
+}
+
 /// Where one frame's lines lie: the master clock it starts at, and whether
 /// it has the short line ([`TimingProfile::has_short_line`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -921,5 +941,38 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(end, base + 357_364);
+    }
+
+    #[test]
+    fn the_refresh_begins_538_clocks_into_the_first_line_then_538_and_534_by_turns() {
+        assert_eq!(refresh_point(0), 538);
+        let t = TimingProfile::NTSC;
+        let mut line_start = 0u64;
+        let mut previous = None;
+        for line in 0..2 * 262u16 {
+            let point = refresh_point(line_start);
+            assert_eq!(
+                point % 8,
+                2,
+                "line {line}: on the 8-clock grid from the reset"
+            );
+            let into = point - line_start;
+            assert_eq!(into, if line % 2 == 0 { 538 } else { 534 }, "line {line}");
+            if let Some(previous) = previous {
+                assert_eq!((point - previous) % 8, 0, "a multiple of 8 after the last");
+            }
+            previous = Some(point);
+            line_start += t.cycles_per_scanline as u64;
+        }
+        // After the short line (1,360 clocks) the turn repeats: 538 twice.
+        assert_eq!(refresh_point(1360) - 1360, 538);
+        // Any start: of the clocks 532 to 539 into the line, the one the
+        // rule picks, closest to 536.
+        for start in 0..8u64 {
+            let into = refresh_point(1000 + start) - (1000 + start);
+            assert!((532..=539).contains(&into));
+            assert_eq!((1000 + start + into) % 8, 2);
+        }
+        assert_eq!(refresh_point(7) - 7, 539);
     }
 }

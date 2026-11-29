@@ -8,7 +8,9 @@ use wdc65816::instructions::FLAG_I;
 use super::{SnesEmulator, NMI_DELIVERY_MAX_INSNS};
 use crate::debugger::SnesEvent;
 use crate::irq::schedule_irq_events;
-use crate::scheduler::{schedule_frame_events, EventKind, FrameLines};
+use crate::scheduler::{
+    refresh_point, schedule_frame_events, EventKind, FrameLines, SHORT_LINE, SHORT_LINE_LACK,
+};
 
 /// Master clocks the auto-joypad read holds the HVBJOY busy flag
 /// (`$4212` bit 0) after it starts at V-blank. Hardware spends roughly
@@ -57,6 +59,35 @@ impl SnesEmulator {
     #[inline(always)]
     pub(super) fn frame_has_short_line(&self) -> bool {
         self.frame_cycles == self.timing.frame_cycles(true)
+    }
+
+    /// The first refresh point ([`refresh_point`]) at or after `cycle`:
+    /// the refresh of the line `cycle` falls in, or of the next line once
+    /// that one has begun. The lines are the frame's, read as the raster
+    /// position reads them; past the frame's end they go on whole.
+    pub(super) fn refresh_point_at_or_after(&self, cycle: u64) -> u64 {
+        let rel = cycle.saturating_sub(self.frame_base_cycle);
+        let short_line = self.frame_has_short_line();
+        let (line, into) = self.timing.line_at(rel, short_line);
+        let line_start = cycle - into.min(cycle);
+        let point = refresh_point(line_start);
+        if point >= cycle {
+            return point;
+        }
+        let mut length = self.timing.cycles_per_scanline as u64;
+        if short_line && line == SHORT_LINE as u64 {
+            length -= SHORT_LINE_LACK;
+        }
+        refresh_point(line_start + length)
+    }
+
+    /// Point the refresh the machine takes next at the one at or after the
+    /// present cycle. Every refresh point the clock has reached was taken
+    /// on the way (an instruction or a DMA that reaches one pauses there),
+    /// so this is where the last one taken left it; a load, a reset and a
+    /// frame opening on a new base set it so.
+    pub(super) fn aim_bus_refresh(&mut self) {
+        self.bus_refresh_target = self.refresh_point_at_or_after(self.master_cycles);
     }
 
     /// Whether the frame armed next has the short line, from the PPU's
@@ -209,10 +240,16 @@ impl SnesEmulator {
                 // Top-of-frame HDMA setup: reload table pointers and
                 // line counters for every HDMA-enabled channel. The
                 // stolen cycles fold into the frame budget like a CPU
-                // stall.
+                // stall. The DRAM refresh holds the transfer as it holds a
+                // general DMA when its time runs over a refresh point: at
+                // its own dot it never does, but one a long general DMA
+                // deferred runs late, and the refresh taken next must stay
+                // the first at or after the clock, the one a load works
+                // out.
                 hooks.chip_start("HDMA");
-                let stolen = self.bus.hdma_init_frame();
+                let transfer = self.bus.hdma_init_frame();
                 hooks.chip_finish(0);
+                let stolen = transfer + self.bus_refresh_penalty(self.master_cycles, transfer);
                 self.master_cycles += stolen;
                 self.bus
                     .system_regs_mut()
@@ -232,10 +269,12 @@ impl SnesEmulator {
                 let (v, h) = self.raster_position(at_cycle);
                 self.bus.set_raster_snapshot(h, v);
                 // Per-scanline HDMA: one transfer pattern per active
-                // channel, then advance the line counters.
+                // channel, then advance the line counters; held by the
+                // refresh as the set-up above.
                 hooks.chip_start("HDMA");
-                let stolen = self.bus.hdma_run_line();
+                let transfer = self.bus.hdma_run_line();
                 hooks.chip_finish(0);
+                let stolen = transfer + self.bus_refresh_penalty(self.master_cycles, transfer);
                 self.master_cycles += stolen;
                 self.bus
                     .system_regs_mut()
@@ -559,6 +598,7 @@ impl SnesEmulator {
             let next_frame_cycles = self.end_of_frame_bookkeeping();
             self.frame_base_cycle += self.frame_cycles;
             self.frame_cycles = next_frame_cycles;
+            self.aim_bus_refresh();
             self.take_overscan_setting();
         }
     }
@@ -662,10 +702,12 @@ impl FrameMachine for SnesEmulator {
             Some(end) => {
                 self.frame_base_cycle = frame_end;
                 self.frame_cycles = end.saturating_sub(frame_end);
+                self.aim_bus_refresh();
             }
             None => {
                 self.frame_base_cycle = self.master_cycles;
                 self.frame_cycles = self.timing.cycles_per_frame();
+                self.aim_bus_refresh();
             }
         }
         self.take_overscan_setting();

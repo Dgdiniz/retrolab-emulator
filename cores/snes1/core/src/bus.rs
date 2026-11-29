@@ -92,6 +92,7 @@ use crate::cartridge::{BusSpeed, MapPlan, MapTarget, SnesCartridge, CX4_CHIP_ID}
 use crate::controller::StandardPad;
 use crate::dma::DmaController;
 use crate::ppu::{Ppu, PpuAccessCtx};
+use crate::scheduler::REFRESH_PENALTY_CYCLES;
 use crate::system_regs::{SystemRegWriteFx, SystemRegs};
 
 use b_bus::BBus;
@@ -327,6 +328,15 @@ pub struct SnesBus {
     /// its event fired, taken by `system.rs` after the instruction
     /// through [`Self::take_irq_read_early`].
     irq_read_early: Option<u64>,
+    /// Where in the instruction about to run the DRAM refresh pause
+    /// begins, in master clocks from its start ([`Self::instr_master_cycles`]
+    /// counts the same way), handed in by `system.rs` before the
+    /// instruction (see [`Self::set_refresh_due`]); `u64::MAX` once taken.
+    refresh_due: u64,
+    /// Whether the instruction's accesses took the refresh pause, taken by
+    /// `system.rs` after the instruction through
+    /// [`Self::take_refresh_taken`].
+    refresh_taken: bool,
 }
 
 /// Category of access for one page of the address space.
@@ -432,6 +442,8 @@ impl SnesBus {
             instr_accesses: 0,
             next_irq_cycle: None,
             irq_read_early: None,
+            refresh_due: u64::MAX,
+            refresh_taken: false,
         }
     }
 
@@ -622,6 +634,37 @@ impl SnesBus {
     #[inline]
     fn apu_access_cycle(&self) -> u64 {
         self.apu_cycle + self.instr_master_cycles
+    }
+
+    /// Hand the bus where the next DRAM refresh pause begins, in master
+    /// clocks from the start of the instruction about to run.
+    ///
+    /// The 5A22 holds the CPU while the work RAM refreshes, between two of
+    /// an instruction's bus cycles: fullsnes saw "opcodes may begin before
+    /// Refresh, and end after Refresh". An access whose cycle reaches the
+    /// point waits for the pause, a read when the point falls before the
+    /// read's last four clocks, where the data is taken, as ares has it;
+    /// later in a read, the pause comes after it, before the next access.
+    /// The point that only the instruction's internal cycles reach is
+    /// `system.rs`'s to take, after the instruction.
+    pub fn set_refresh_due(&mut self, clocks_in: u64) {
+        self.refresh_due = clocks_in;
+        self.refresh_taken = false;
+    }
+
+    /// After an instruction: whether its accesses took the refresh pause.
+    pub fn take_refresh_taken(&mut self) -> bool {
+        self.refresh_due = u64::MAX;
+        std::mem::take(&mut self.refresh_taken)
+    }
+
+    /// The pause, taken at the access that reached it: its clocks join the
+    /// instruction's, and nothing in this instruction takes it again.
+    #[cold]
+    fn take_refresh(&mut self) {
+        self.instr_master_cycles += REFRESH_PENALTY_CYCLES;
+        self.refresh_due = u64::MAX;
+        self.refresh_taken = true;
     }
 
     /// Hand the bus the master cycle of the next H/V IRQ for the
@@ -1791,7 +1834,22 @@ impl Addressable for SnesBus {
     fn read(&mut self, addr: u32) -> u8 {
         self.instr_master_cycles += self.cycles_for(addr) as u64;
         self.instr_accesses += 1;
+        // The refresh pause comes before the read when its point falls
+        // before the read's last four clocks, else after the read.
+        let refresh_after = if self.instr_master_cycles >= self.refresh_due {
+            if self.instr_master_cycles - 4 >= self.refresh_due {
+                self.take_refresh();
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         let value = self.read_full(addr);
+        if refresh_after {
+            self.take_refresh();
+        }
         if self.records_accesses() {
             self.record_access(false, addr, value);
         }
@@ -1802,6 +1860,9 @@ impl Addressable for SnesBus {
     fn write(&mut self, addr: u32, value: u8) {
         self.instr_master_cycles += self.cycles_for(addr) as u64;
         self.instr_accesses += 1;
+        if self.instr_master_cycles >= self.refresh_due {
+            self.take_refresh();
+        }
         if self.records_accesses() {
             self.record_access(true, addr, value);
         }

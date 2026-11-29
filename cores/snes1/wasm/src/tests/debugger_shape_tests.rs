@@ -575,9 +575,9 @@ fn the_spc700_trace_data_reads_as_before() {
     let mut data = chunk(&emu.get_cpu_trace_flush_data(1), TRACE_ENTRY_SIZE_SPC700);
     data.push(byte_array(&emu.get_trace_flush_data()));
     let expected = [
-        "95376",
+        "95400",
         "Uint8Array(len 24, fnv1a64 0x9587a08e0a5703c5)",
-        "Uint8Array(len 95376, fnv1a64 0x8a6d5972165b0b8d)",
+        "Uint8Array(len 95400, fnv1a64 0xcdfcddf0e30571eb)",
         "Uint8Array(len 0, fnv1a64 0xcbf29ce484222325)",
     ];
     assert_eq!(shapes(&data), expected);
