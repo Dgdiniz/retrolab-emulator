@@ -52,6 +52,11 @@ pub trait EmulatorCore {
 
     /// The machine as a payload. [`PayloadUse::StateHash`] leaves out what
     /// is not machine state (a time stamped, a title).
+    ///
+    /// A host's setting whose field the payload's layout keeps (the sound
+    /// switch, the CPU the debugger shows) is written there as a constant
+    /// and never restored: it is not machine state, so it moves no state
+    /// hash, and a load leaves the host's setting as it was.
     fn savestate_payload(&self, purpose: PayloadUse) -> Self::Savestate;
 
     /// What the machine holds that the payload's layout has no field for;
@@ -61,7 +66,7 @@ pub trait EmulatorCore {
     /// Make the machine the state's, its payload and its extension: the
     /// frame in progress the state's (none for a state taken where a frame
     /// ends), the call stacks and the host's queued samples emptied, the
-    /// region the state's.
+    /// region the state's, the host's settings as they were.
     fn restore_savestate(&mut self, payload: Self::Savestate, extension: ExtensionOf<Self>);
 
     /// The envelope's `created_at`: 0 unless the console stamps a clock.
@@ -410,7 +415,11 @@ pub trait EmulatorCore {
     /// its stems and its sound log are those of the same frames with it on.
     /// Switched back on, the next frame's end queues that frame's sound,
     /// not what the frames before made.
-    /// Default: disabled (false) to focus on video/CPU testing.
+    ///
+    /// It is the host's setting, not the machine's state: a new machine
+    /// starts with it off, and a host that plays the sound turns it on; a
+    /// ROM's load, the reset button, a power cycle and a savestate's load
+    /// leave it as the host set it, and the state hash does not read it.
     fn set_audio_enabled(&mut self, enabled: bool);
 
     /// Check if audio generation is enabled.

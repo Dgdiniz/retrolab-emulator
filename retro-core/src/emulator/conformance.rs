@@ -81,7 +81,9 @@ macro_rules! emulator_conformance_tests {
             a_save_taken_mid_frame_goes_on_identically,
             a_rollback_resimulation_matches,
             different_input_diverges,
-            the_audio_switch_is_machine_state,
+            a_new_machine_starts_with_its_sound_off,
+            the_sound_switch_moves_no_state_hash,
+            a_load_keeps_the_host_s_sound_switch,
             discarding_pending_audio_leaves_the_state,
             a_resimulation_burst_queues_no_old_audio,
             state_hash_parts_name_the_difference,
@@ -365,16 +367,88 @@ pub fn different_input_diverges<E: EmulatorCore>(m: &MachineUnderTest<E>) {
     assert!(parted, "a different press changes the state");
 }
 
-/// The sound switch is part of the machine: switching it off changes the
-/// state hash.
-pub fn the_audio_switch_is_machine_state<E: EmulatorCore>(m: &MachineUnderTest<E>) {
+/// A new machine starts with its sound off, and the host's setting stays
+/// as the host set it: off through a ROM's load, on through the load of
+/// another, the reset button and a power cycle.
+pub fn a_new_machine_starts_with_its_sound_off<E: GoldenConsole>(m: &MachineUnderTest<E>) {
+    let mut emu = E::new_for_golden();
+    assert!(!emu.is_audio_enabled(), "a new machine's sound is on");
+    emu.load_rom(&(m.rom)()).expect("the program loads");
+    assert!(!emu.is_audio_enabled(), "a ROM's load turned the sound on");
+    emu.set_audio_enabled(true);
+    emu.load_rom(&(m.other_rom)())
+        .expect("the other program loads");
+    assert!(emu.is_audio_enabled(), "a ROM's load turned the sound off");
+    emu.reset();
+    assert!(
+        emu.is_audio_enabled(),
+        "the reset button turned the sound off"
+    );
+    emu.power_cycle();
+    assert!(emu.is_audio_enabled(), "a power cycle turned the sound off");
+}
+
+/// The sound switch is the host's, not the machine's: two machines that
+/// run the same frames, one with its sound switched off, hash the same,
+/// in whole and in every part, and go on hashing the same.
+pub fn the_sound_switch_moves_no_state_hash<E: EmulatorCore>(m: &MachineUnderTest<E>) {
     let mut a = (m.build)();
     let mut b = (m.build)();
     run(m, &mut a, 0, 30);
     run(m, &mut b, 0, 30);
-    assert_eq!(a.state_hash(), b.state_hash());
     b.set_audio_enabled(false);
-    assert_ne!(a.state_hash(), b.state_hash());
+    assert_eq!(
+        a.state_hash(),
+        b.state_hash(),
+        "the sound switched off moved the state hash"
+    );
+    assert_eq!(
+        a.state_hash_parts(),
+        b.state_hash_parts(),
+        "the sound switched off moved a part of the state"
+    );
+    for frame in 30..60 {
+        run(m, &mut a, frame, 1);
+        run(m, &mut b, frame, 1);
+        assert_eq!(a.state_hash(), b.state_hash(), "state at frame {frame}");
+    }
+}
+
+/// A load keeps the host's sound switch: a state saved with the sound off,
+/// loaded into a machine with it on, leaves it on, and the machine's next
+/// frame queues its sound; a state saved with it on, loaded into a machine
+/// with it off, leaves it off.
+pub fn a_load_keeps_the_host_s_sound_switch<E: EmulatorCore>(m: &MachineUnderTest<E>) {
+    let mut muted = (m.build)();
+    muted.set_audio_enabled(false);
+    run(m, &mut muted, 0, 30);
+    let state = muted.save_state();
+    let mut heard = (m.build)();
+    heard
+        .load_state(&state, RomCheck::SameRom)
+        .expect("the save loads");
+    assert!(
+        heard.is_audio_enabled(),
+        "a state saved with the sound off turned the sound off"
+    );
+    run(m, &mut heard, 30, 1);
+    assert!(
+        !heard.get_audio_samples().is_empty(),
+        "the machine whose sound the load kept on queued no sound"
+    );
+
+    let mut sounding = (m.build)();
+    run(m, &mut sounding, 0, 30);
+    let state = sounding.save_state();
+    let mut silent = (m.build)();
+    silent.set_audio_enabled(false);
+    silent
+        .load_state(&state, RomCheck::SameRom)
+        .expect("the save loads");
+    assert!(
+        !silent.is_audio_enabled(),
+        "a state saved with the sound on turned the sound on"
+    );
 }
 
 /// Dropping the sound made but not yet queued for the host changes no

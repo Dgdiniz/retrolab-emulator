@@ -422,13 +422,18 @@ fn record() -> Vec<(String, String)> {
 const RECORDED: &[(&str, &str)] = &[
     ("new machine", "mode Running | region ntsc | audio false"),
     ("after load_rom", "mode Running | region ntsc | audio false | frames 0"),
-    ("frame 1: state hash", "2d29b65b177388f8"),
+    // The sound switch is the host's: the payload writes its field as
+    // `true` and the state hash reads it so, where this machine, its sound
+    // off, wrote `false`. Every hash of a whole state below moved with that
+    // one byte, and the savestate by a byte; the parts, none of which holds
+    // the field, did not.
+    ("frame 1: state hash", "2d29b75b17738aab"),
     ("frame 1: parts", "cpu=d637074d4fde171d wram=16ffea38ea683963 ppu=600c899dfbeca761 apu=09989ecd24188b56 dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=b63bc2cb7c80c3d7 scheduler=1b840e9f9854a9c0 timing=0e55f178e5221789 frame_count=0000000000000001"),
-    ("frame 60: state hash", "887c99404a0cea50"),
+    ("frame 60: state hash", "887c9a404a0cec03"),
     ("frame 60: parts", "cpu=89d12f98d82869ca wram=33e19ad27fa1e5ca ppu=6cbb6ac8793c0e5e apu=560096c336498921 dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=0286d0aab17e6152 scheduler=f9b335226afb6c9e timing=0e55f178e5221789 frame_count=000000000000003c"),
-    ("frame 300: state hash", "e7bc7fe1503ff060"),
+    ("frame 300: state hash", "e7bc80e1503ff213"),
     ("frame 300: parts", "cpu=300d3bd88b8e756e wram=2d2417e708fbb1ec ppu=6cbb6ac8793c0e5e apu=b8cbed98b579e399 dma=a4ca53d582377be5 system_regs=3093be96e203c93c controllers=2674934dc2ded325 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=0cb8039125ad2dab scheduler=48eb9dc9713092af timing=0e55f178e5221789 frame_count=000000000000012c"),
-    ("the savestate's bytes at frame 60", "4201 bytes 416ffbf84a468f24"),
+    ("the savestate's bytes at frame 60", "4202 bytes 0a3f2cb801cc5a63"),
     ("the envelope", "envelope 1 | core snes1 | version 4 | rom hash 400f45ca07e2eda8b7dd0511268c34a11a9d8908de688ac4a59d8280c452c5ce | created at 0 | payload version 4"),
     ("load: envelope", "Ok | the saved machine's state: true"),
     // The refusal names the core by its id.
@@ -451,18 +456,18 @@ const RECORDED: &[(&str, &str)] = &[
     // two frames on work RAM too: the loop adds the pad registers, which
     // read 0 after the reset until the next automatic read, where they kept
     // the Start the pad held at frame 300.
-    ("reset: right after", "hash f989ff0e5b73ca4e | work RAM 406ec6cb96e116a6 boots 1 NMIs 44 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
+    ("reset: right after", "hash f98a000e5b73cc01 | work RAM 406ec6cb96e116a6 boots 1 NMIs 44 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
     // As the line above.
-    ("reset: two frames later", "hash c7ac4597f8dcf27f | work RAM 53ecd1d7fe8b189f boots 2 NMIs 46 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("reset: two frames later", "hash c7ac4497f8dcf0cc | work RAM 53ecd1d7fe8b189f boots 2 NMIs 46 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // The app's Reset, a power cycle that keeps the save; its breakpoints
     // and its mode are kept.
-    ("hard_reset: right after", "hash cda23afb8772ab20 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
+    ("hard_reset: right after", "hash cda23bfb8772acd3 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
     // As the line above.
-    ("hard_reset: two frames later", "hash fced5df7f50a1d15 | work RAM 633ef910c0af79fe boots 1 NMIs 2 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("hard_reset: two frames later", "hash fced5cf7f50a1b62 | work RAM 633ef910c0af79fe boots 1 NMIs 2 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // Netplay's power cycle removes every breakpoint, watchpoint and event.
-    ("power_on_reset: right after", "hash 79ae05a1c8502b20 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 0"),
+    ("power_on_reset: right after", "hash 79ae06a1c8502cd3 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 0"),
     // As the line above.
-    ("power_on_reset: two frames later", "hash c99dae85623b1d15 | work RAM 633ef910c0af79fe boots 1 NMIs 2 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
+    ("power_on_reset: two frames later", "hash c99dad85623b1b62 | work RAM 633ef910c0af79fe boots 1 NMIs 2 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
     // The host's sound is the S-DSP's samples read by band-limited
     // interpolation: the counts are the ratio's, the samples another
     // reading of the same 32 kHz, whose square-edged tone now overshoots
@@ -475,7 +480,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("system info", "{\"name\":\"Super Nintendo Entertainment System\",\"short_name\":\"SNES\",\"manufacturer\":\"Nintendo\",\"year\":1990,\"cpus\":[{\"id\":0,\"name\":\"Ricoh 5A22 (WDC 65C816)\",\"architecture\":\"Mos65816\",\"clock_speed\":3580000,\"registers\":[],\"location\":\"Motherboard\",\"address_width\":24},{\"id\":1,\"name\":\"Sony SPC700\",\"architecture\":\"Spc700\",\"clock_speed\":1024000,\"registers\":[],\"location\":\"Motherboard\",\"address_width\":16}],\"display\":{\"width\":256,\"height\":224,\"aspect_ratio\":1.1428572,\"refresh_rate\":60.09847,\"pixel_format\":\"RGBA8888\",\"grid\":{\"columns_per_dot\":1,\"rows_per_line\":1,\"woven\":false,\"first_dot\":0,\"first_line\":0}},\"audio\":{\"sample_rate\":44100,\"channels\":2,\"bits_per_sample\":32},\"input\":{\"max_players\":2,\"button_layout\":[{\"name\":\"Up\",\"id\":0},{\"name\":\"Down\",\"id\":1},{\"name\":\"Left\",\"id\":2},{\"name\":\"Right\",\"id\":3},{\"name\":\"A\",\"id\":4},{\"name\":\"B\",\"id\":5},{\"name\":\"X\",\"id\":6},{\"name\":\"Y\",\"id\":7},{\"name\":\"L\",\"id\":8},{\"name\":\"R\",\"id\":9},{\"name\":\"Start\",\"id\":10},{\"name\":\"Select\",\"id\":11}]}}"),
     // Another region is a power cycle in it, which keeps the save (it
     // pressed the reset button).
-    ("set_region_str(pal)", "region pal | refresh 50.0070 | hash 15e10514edb9e898"),
+    ("set_region_str(pal)", "region pal | refresh 50.0070 | hash 15e10614edb9ea4b"),
     ("a PAL state loaded into an NTSC machine", "region pal | refresh 50.0070 | the saved machine's state: true"),
     ("the two, 60 frames later", "frames 120 and 120 | the same state: true"),
     ("set_region_str(secam)", "Err(\"unknown region 'secam' (expected 'ntsc' or 'pal')\")"),

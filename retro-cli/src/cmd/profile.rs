@@ -3,11 +3,12 @@
 //! (`retro_core::frame::run_frame_profiled`: the play tier with each part
 //! of the machine the core names timed apart) over the frames asked for,
 //! by the console's report lines, and ranks the top bottlenecks against
-//! the 16.67 ms (60 FPS) budget.
+//! the 16.67 ms (60 FPS) budget. The machine runs with its sound on, as a
+//! player's host runs it.
 
 use anyhow::Result;
 use retro_core::frame::{run_frame_on, run_frame_profiled, FrameProfile};
-use retro_core::ExecutionTier;
+use retro_core::{EmulatorCore, ExecutionTier};
 
 use crate::console::{Console, ProfileLine};
 use crate::input::InputArgs;
@@ -213,6 +214,7 @@ pub fn run<C: Console>(args: ProfileArgs<C::BootArgs>) -> Result<()> {
     };
     let input = args.input.plan::<C::Emulator>()?;
     let (rom, mut emu) = load::<C>(&args.rom)?;
+    emu.set_audio_enabled(true);
 
     println!(
         "=== {} Performance Profile ===",

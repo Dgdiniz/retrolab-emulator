@@ -117,7 +117,8 @@ impl GenesisEmulator {
                 .cycles_to_samples(self.master_cycles);
             self.audio_rate_converter.advance(self.master_cycles, made);
         }
-        self.audio_enabled = t.audio_enabled;
+        // `t.audio_enabled` is the layout's, never read: the sound switch is
+        // the host's, and a load leaves it as the host set it.
         self.last_step_cycles = t.last_step_cycles;
         self.z80_irq_pending = t.z80_irq_pending;
         self.step_z80_target = t.step_z80_target;
@@ -299,7 +300,9 @@ impl GenesisEmulator {
                 // Deprecated f64 accumulator: always written as 0.0;
                 // ignored on load. See SystemTimingState docs.
                 audio_sample_accumulator: 0.0,
-                audio_enabled: self.audio_enabled,
+                // Kept for the layout; the sound switch is the host's, not
+                // the machine's.
+                audio_enabled: true,
                 last_step_cycles: self.last_step_cycles,
                 z80_irq_pending: self.z80_irq_pending,
                 step_z80_target: self.step_z80_target,

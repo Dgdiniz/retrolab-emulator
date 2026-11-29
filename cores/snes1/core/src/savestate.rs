@@ -1276,6 +1276,9 @@ pub struct SnesSaveState {
     /// written 0 and never read. Which CPU the debugger shows is a host's
     /// choice, not the machine's state.
     pub focused_cpu: u8,
+    /// Kept so the layout stays readable, and carries nothing: always
+    /// written `true` and never read. The sound switch is a host's setting,
+    /// not the machine's state.
     pub audio_enabled: bool,
 }
 

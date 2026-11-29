@@ -106,10 +106,11 @@ pub struct GenesisEmulator {
     /// counts CPU cycles rather than raw master clocks.
     audio_rate_converter: retro_core::IntegerRateConverter,
 
-    /// The sound switch, on by default: whether each frame's sound goes
-    /// into the host's ring, what the speakers play. The chips, their
-    /// records, the stems and the sound log run whatever it says. Kept in
-    /// the savestate and the state hash, as the SNES keeps its own.
+    /// The sound switch, the host's, off on a new machine: whether each
+    /// frame's sound goes into the host's ring, what the speakers play. The
+    /// chips, their records, the stems and the sound log run whatever it
+    /// says. Not machine state: the savestate keeps its field for the
+    /// layout, written as a constant, and a load leaves the host's setting.
     audio_enabled: bool,
 
     // Pre-allocated audio mixing buffers (no Vec allocs per frame): the
@@ -309,8 +310,8 @@ impl GenesisEmulator {
                 VideoRegion::default().cpu_clock(),
             ),
 
-            // Audio enabled by default
-            audio_enabled: true,
+            // The host turns the sound on (the trait's default is off).
+            audio_enabled: false,
 
             // Pre-allocated audio mixing buffers (~735 samples/frame at 44.1kHz/60fps)
             master_sample_buf: vec![0.0; 2048],

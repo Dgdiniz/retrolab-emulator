@@ -16,6 +16,7 @@ use helpers::MiniCartridgeBuilder;
 #[test]
 fn test_genesis_audio_generation() {
     let mut genesis = GenesisEmulator::new();
+    genesis.set_audio_enabled(true);
     // NOP / BRA-to-self loop keeps the 68K stepping continuously.
     let rom = MiniCartridgeBuilder::new()
         .with_size(0x80000)

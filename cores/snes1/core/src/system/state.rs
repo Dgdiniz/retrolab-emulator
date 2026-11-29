@@ -25,9 +25,10 @@ impl SnesEmulator {
             frame_base_cycle: self.frame_base_cycle,
             frame_count: self.frame_count,
             timing: crate::scheduler::timing_to_state(&self.timing),
-            // Kept for the layout; the focus is the host's, not the machine's.
+            // Kept for the layout; the focus and the sound switch are the
+            // host's, not the machine's.
             focused_cpu: 0,
-            audio_enabled: self.audio_enabled,
+            audio_enabled: true,
         }
     }
 
@@ -68,7 +69,8 @@ impl SnesEmulator {
         // its frame is in progress, its `VBlankStart` finishes its picture.
         self.held_at_capture_boundary = false;
         self.capture_boundary_requested = false;
-        self.audio_enabled = payload.audio_enabled;
+        // `payload.audio_enabled` is the layout's, never read: the sound
+        // switch is the host's, and a load leaves it as the host set it.
         // The calls the debugger saw belong to the machine the state
         // replaced; the history stays, it records what ran.
         self.debugger.machine_replaced();

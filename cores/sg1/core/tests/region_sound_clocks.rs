@@ -92,6 +92,7 @@ fn tone_rom(regions: &[u8]) -> Vec<u8> {
 fn loaded(rom: &[u8]) -> GenesisEmulator {
     let mut emu = GenesisEmulator::new();
     emu.load_rom(rom).expect("the program loads");
+    emu.set_audio_enabled(true);
     emu
 }
 

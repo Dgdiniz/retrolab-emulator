@@ -341,6 +341,9 @@ pub struct SystemTimingState {
     /// [`audio_rate_converter`]). New savestates always write `0.0`.
     #[serde(default)]
     pub audio_sample_accumulator: f64,
+    /// Kept so the layout stays readable, and carries nothing: always
+    /// written `true` and never read. The sound switch is a host's setting,
+    /// not the machine's state.
     pub audio_enabled: bool,
     pub last_step_cycles: u32,
     pub z80_irq_pending: bool,

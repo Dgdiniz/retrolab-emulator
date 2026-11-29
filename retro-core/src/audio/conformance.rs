@@ -355,10 +355,9 @@ pub fn a_mute_is_the_host_s<E: SoundCore>(core: &SoundCoreUnderTest<E>) {
 /// The sound switch keeps the sound out of the host's ring and nothing
 /// else: two machines, one with the sound switched off before the sound
 /// moment, each with every stem armed and everything logged from that
-/// moment, give the same stems (and master) and the same log after every
-/// frame, sample for sample and entry for entry, while the one switched off
-/// queues nothing for its host; and switched back on, its state is the
-/// other's: its chips ran on.
+/// moment, give the same state, the same stems (and master) and the same
+/// log after every frame, sample for sample and entry for entry, while the
+/// one switched off queues nothing for its host: its chips ran on.
 pub fn the_sound_switch_keeps_only_the_host_s_copy<E: SoundCore>(core: &SoundCoreUnderTest<E>) {
     let mut heard = (core.build)();
     let mut silent = (core.build)();
@@ -396,16 +395,15 @@ pub fn the_sound_switch_keeps_only_the_host_s_copy<E: SoundCore>(core: &SoundCor
             heard.take_sound_log(),
             "frame {frame}: the log with the sound off is not the one with it on"
         );
+        assert_eq!(
+            silent.state_hash(),
+            heard.state_hash(),
+            "frame {frame}: the machine with the sound off is not the one with it on"
+        );
     }
     assert!(
         peak >= SOUND_PEAK,
         "the machine with the sound on made no sound (peak {peak})"
-    );
-    silent.set_audio_enabled(true);
-    assert_eq!(
-        silent.state_hash(),
-        heard.state_hash(),
-        "switched back on, the machine is not the one that kept its sound on"
     );
 }
 

@@ -1066,6 +1066,7 @@ fn the_console_mix_is_in_range() {
     let mut genesis = GenesisEmulator::new();
     let rom = create_test_rom();
     genesis.load_rom(&rom).unwrap();
+    genesis.set_audio_enabled(true);
 
     genesis
         .debugger()

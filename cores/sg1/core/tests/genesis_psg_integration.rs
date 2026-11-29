@@ -17,10 +17,10 @@ use sg1_core::system::GenesisEmulator;
 mod helpers;
 use helpers::MiniCartridgeBuilder;
 
-/// Build a GenesisEmulator with a tiny NOP-loop ROM and the debugger
-/// set to Running mode, the minimum environment in which the audio
-/// pipeline emits samples (the rate converter needs `master_cycles`
-/// to advance every frame).
+/// Build a GenesisEmulator with a tiny NOP-loop ROM, its sound on and the
+/// debugger set to Running mode, the minimum environment in which the
+/// audio pipeline emits samples (the rate converter needs
+/// `master_cycles` to advance every frame).
 fn audio_emulator() -> GenesisEmulator {
     let mut emu = GenesisEmulator::new();
     let rom = MiniCartridgeBuilder::new()
@@ -29,6 +29,7 @@ fn audio_emulator() -> GenesisEmulator {
         .with_instructions(0x400, &[0x4E71, 0x60FE])
         .build();
     emu.load_rom(&rom).expect("load mini rom");
+    emu.set_audio_enabled(true);
     emu.debugger().set_execution_mode(ExecutionMode::Running);
     emu
 }
@@ -204,6 +205,7 @@ fn test_psg_produces_audio_signal() {
 #[test]
 fn test_psg_muted_produces_silence() {
     let mut emu = GenesisEmulator::new();
+    emu.set_audio_enabled(true);
 
     // Configure frequency but leave muted (attenuation = 15)
     emu.psg_mut().write(0x8E);

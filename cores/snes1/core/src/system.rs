@@ -146,6 +146,11 @@ pub struct SnesEmulator {
     /// Scratch for the resampled 44.1 kHz `f32` samples before they are
     /// pushed into `host_audio`.
     audio_resample_buf: Vec<f32>,
+    /// The sound switch, the host's, off on a new machine: whether each
+    /// frame's sound goes into the host's ring, what the speakers play. The
+    /// APU runs whatever it says. Not machine state: the savestate keeps
+    /// its field for the layout, written as a constant, and a load leaves
+    /// the host's setting.
     audio_enabled: bool,
 
     input_manager: GenericInputManager,

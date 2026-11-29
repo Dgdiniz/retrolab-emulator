@@ -21,6 +21,7 @@ fn debug_emulator() -> GenesisEmulator {
         .with_instructions(0x400, &[0x4E71, 0x60FE])
         .build();
     emu.load_rom(&rom).expect("load mini rom");
+    emu.set_audio_enabled(true);
     emu.debugger().set_execution_mode(ExecutionMode::Running);
     emu
 }

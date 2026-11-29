@@ -217,6 +217,7 @@ async function initEmulator(): Promise<void> {
 
     const emulator = new RetroEmulator(systemString(bootCore))
     bridge.setEmulator(emulator, wasmMemory)
+    applySoundSwitch(emulator)
 
     if (elements.canvas) {
       glRenderer = new WebGLRenderer(elements.canvas)
@@ -389,6 +390,7 @@ async function forceResetEmulator(): Promise<void> {
 
     const emulator = new RetroEmulator(systemString(bootCore))
     bridge.setEmulator(emulator, wasmMemory)
+    applySoundSwitch(emulator)
 
     const meta = bridge.getRomMeta()
     if (meta.data) {
@@ -486,6 +488,7 @@ async function loadRomFromFile(file: File): Promise<void> {
     }
 
     emulator.loadRom(data)
+    applySoundSwitch(emulator)
     bridge.setRomLoaded(true)
     bridge.setRomMeta({ data, name: file.name })
     if (elements.romName) elements.romName.textContent = file.name
@@ -745,6 +748,13 @@ function updateFullscreenIcon(): void {
 }
 
 // -- Audio toggle ---------------------------------------------------
+// The core's sound switch follows the checkbox. A new machine starts with
+// its sound off, so the switch is set where an emulator is made and where a
+// ROM is loaded, as well as when the checkbox changes.
+function applySoundSwitch(emulator: any): void {
+  emulator.setAudioEnabled(!!elements.audioEnabled?.checked)
+}
+
 elements.audioEnabled?.addEventListener('change', async (e) => {
   const enabled = (e.target as HTMLInputElement).checked
   const emulator = bridge.getEmulator()

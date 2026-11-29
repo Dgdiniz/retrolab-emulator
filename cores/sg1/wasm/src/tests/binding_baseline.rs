@@ -435,7 +435,7 @@ fn what_the_audio_readers_answer() {
     found.check(
         r#"
 getAudioInfo => {bits_per_sample: 16, channels: 2, sample_rate: 44100}
-ring, new => {available: 0, enabled: true, overflows: 0n}
+ring, new => {available: 0, enabled: false, overflows: 0n}
 ring, a frame with audio off => {available: 0, enabled: false, overflows: 0n}
 ring, five frames => {available: 5880, enabled: true, overflows: 1480n}
 getAudioSamplesN(64) => Float32Array(len 64, fnv1a64 0x91214b1203414795)
@@ -476,8 +476,9 @@ fn first_channels(found: &mut Found, what: &str, emu: &mut RetroEmulator) {
     found.value(format!("getAudioOutputWaveform(32){what}"), mixed);
 }
 
-/// The PSG's and the YM2612's readers on the sounding program after three
-/// frames, then with channel 0 of each muted for a frame, then unmuted.
+/// The PSG's and the YM2612's readers on the sounding program, its sound
+/// on as a host turns it on, after three frames, then with channel 0 of
+/// each muted for a frame, then unmuted.
 #[wasm_bindgen_test]
 fn what_the_sound_chips_readers_answer() {
     let mut found = Found::default();
@@ -489,6 +490,7 @@ fn what_the_sound_chips_readers_answer() {
     let fm = field(&entry(&chips, 0), "channels");
     found.value("getAudioChips()[0].channels", fm);
     emu.load_rom(&sounding_rom()).unwrap();
+    emu.set_audio_enabled(true);
     for _ in 0..3 {
         emu.run_frame();
     }

@@ -426,10 +426,12 @@ fn a_host_write_before_a_load_leaves_nothing_the_next_frames_read() {
     }
     let state = saver.save_state();
     let mut plain = booted(&rom);
+    plain.set_audio_enabled(true);
     plain
         .load_state(&state, RomCheck::SameRom)
         .expect("the state loads");
     let mut written = booted(&rom);
+    written.set_audio_enabled(true);
     for (address, value) in [
         (0xA1_1100, 0x01),
         (0xA1_1200, 0x01),

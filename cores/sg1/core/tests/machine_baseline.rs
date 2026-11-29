@@ -382,10 +382,11 @@ fn record() -> Vec<(String, String)> {
 /// interface became retro-core's, the comment above it says what for.
 const RECORDED: &[(&str, &str)] = &[
     // No construction, reset or load changes the debugger's mode: a new
-    // machine runs.
-    ("new machine", "mode Running | region ntsc | audio true"),
-    // A load leaves the mode as it was.
-    ("after load_rom", "mode Running | region ntsc | audio true | frames 0"),
+    // machine runs. Its sound is off, as every console's machine starts:
+    // the switch is the host's to turn on.
+    ("new machine", "mode Running | region ntsc | audio false"),
+    // A load leaves the mode as it was, and the sound switch.
+    ("after load_rom", "mode Running | region ntsc | audio false | frames 0"),
     // The PSG has its time at each step from a clock it carries across
     // lines, and borrows up to two samples at a frame's end: its part of
     // the state moves from the first frame, and with it every hash below

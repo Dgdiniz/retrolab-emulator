@@ -24,6 +24,7 @@ fn stepping_emulator() -> GenesisEmulator {
         .with_instructions(0x400, &[0x4E71, 0x60FE]) // NOP ; BRA.S *
         .build();
     genesis.load_rom(&rom).expect("load mini rom");
+    genesis.set_audio_enabled(true);
     // run_frame() inspects the debugger's execution mode at every
     // 68K step: Paused would short-circuit and emit no samples.
     genesis

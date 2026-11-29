@@ -32,6 +32,7 @@ fn install_nop_loop(genesis: &mut GenesisEmulator) {
 #[test]
 fn test_genesis_audio_step_by_step() {
     let mut genesis = GenesisEmulator::new();
+    genesis.set_audio_enabled(true);
     install_nop_loop(&mut genesis);
 
     genesis
@@ -78,6 +79,7 @@ fn test_genesis_audio_step_by_step() {
 #[test]
 fn test_genesis_multiple_frames() {
     let mut genesis = GenesisEmulator::new();
+    genesis.set_audio_enabled(true);
     install_nop_loop(&mut genesis);
     genesis
         .debugger()
@@ -102,6 +104,7 @@ fn test_genesis_multiple_frames() {
 #[test]
 fn test_no_rom_produces_no_audio() {
     let mut genesis = GenesisEmulator::new();
+    genesis.set_audio_enabled(true);
     genesis
         .debugger()
         .set_execution_mode(ExecutionMode::Running);

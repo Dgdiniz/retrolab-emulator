@@ -1,5 +1,6 @@
 //! `benchmark`: how fast the machine runs on each of the frame driver's
-//! tiers, each row from a reset with the debugger cleared:
+//! tiers, each row from a reset with the debugger cleared and the sound
+//! on, as a player's host runs the machine:
 //!
 //! - **fast**: the play tier, nothing armed;
 //! - **light**: the light debug tier, one execute breakpoint armed that
@@ -12,9 +13,9 @@
 //! - **host-steps**: a frame at a time in host steps of the main CPU, as a
 //!   debugger steps, each with its history and the CPU states written; at
 //!   most as many frames as fit in 15 seconds;
-//! - **fast-sound**: the play tier with the sound on and every sound hook
-//!   armed (every stem, the sound log of writes and keys), what they
-//!   record taken after every frame as a sound tool takes it.
+//! - **fast-sound**: the play tier with every sound hook armed (every
+//!   stem, the sound log of writes and keys), what they record and the
+//!   host's samples taken after every frame as a sound tool takes them.
 //!
 //! Each row's block, then a summary of the rows against the fast one.
 
@@ -53,9 +54,9 @@ pub enum Mode {
     FastRecording,
     /// Host steps of the main CPU, as a debugger steps.
     HostSteps,
-    /// Fast path with the sound on and every sound hook armed (every
-    /// stem, the sound log), what they record taken every frame, as a
-    /// sound tool takes it.
+    /// Fast path with every sound hook armed (every stem, the sound log),
+    /// what they record and the host's samples taken every frame, as a
+    /// sound tool takes them.
     FastSound,
 }
 
@@ -222,7 +223,6 @@ pub fn run<C: Console>(args: BenchmarkArgs<C::BootArgs>) -> Result<()> {
 
     if wants(Mode::FastSound) {
         let arm = |emu: &mut C::Emulator| {
-            emu.set_audio_enabled(true);
             if let Some(layout) = emu.stem_layout() {
                 emu.arm_stems(layout.all());
             }
@@ -283,8 +283,11 @@ fn measure<E: EmulatorCore + CaptureCore + SoundCore>(
 
 /// Reset the machine and clear what an earlier row armed (the recorders,
 /// the breakpoints, the traces), the debugger running, so each row picks
-/// its tier from a clean slate.
+/// its tier from a clean slate; the sound on, as a player's host has it (a
+/// machine starts with it off), its frames left in the host's ring, which
+/// keeps the latest.
 fn make_clean<E: EmulatorCore + CaptureCore + SoundCore>(emu: &mut E) {
+    emu.set_audio_enabled(true);
     emu.set_capture_recording(CaptureRecording::default());
     emu.arm_stems(StemSet::EMPTY);
     emu.stop_sound_log();
