@@ -46,11 +46,6 @@ use std::collections::VecDeque;
 
 use retro_core::audio::{IntegerRateConverter, SoundEvent, SoundLogContents};
 
-/// Cap on `timer_accumulator`, in input clocks: eight timer ticks' worth.
-/// It bounds the timer work of one `clock()` call; a longer call runs eight
-/// ticks and drops the rest.
-const MAX_TIMER_ACCUMULATOR: f32 = 144.0 * 8.0;
-
 /// The input clocks of one of the chip's samples.
 const CLOCKS_PER_SAMPLE: u32 = 144;
 
@@ -129,10 +124,12 @@ pub struct Ym2612 {
     /// chip's input clocks. Built at its first call. Not saved.
     sampler: Option<IntegerRateConverter>,
 
-    /// Timer accumulator: ticks timers at the internal FM rate (clock / 144 ~ 53,267 Hz).
-    /// Separate from `unsampled`: the timers run whether the chip makes
-    /// samples or not.
-    timer_accumulator: f32,
+    /// The input clocks received since the timers' last tick, below 144:
+    /// they tick at the chip's sample rate (clock / 144 ~ 53,267 Hz), every
+    /// tick the clocks come to, however long a `clock` call. Separate from
+    /// `unsampled`: the timers run whether the chip makes samples or not.
+    /// Machine state.
+    timer_accumulator: u32,
 
     // ===== CH3 Special Mode =====
     /// CH3 Special Mode enable (register 0x27 bits 7-6)
@@ -299,7 +296,7 @@ impl Ym2612 {
             position: 0,
             output: Vec::with_capacity(2048),
             sampler: None,
-            timer_accumulator: 0.0,
+            timer_accumulator: 0,
             ch3_mode: 0,
             ch3_fnum: [0; 4],
             ch3_block: [0; 4],
@@ -549,7 +546,7 @@ impl Ym2612 {
         self.dac_value = 0;
         self.dac_low_bit = false;
         self.unsampled = 0;
-        self.timer_accumulator = 0.0;
+        self.timer_accumulator = 0;
         self.address_latch_part0 = 0;
         self.address_latch_part1 = 0;
         self.output_level = 0.0;
@@ -607,7 +604,7 @@ impl Ym2612 {
         self.dac_value = 0;
         self.dac_low_bit = false;
         self.dac_start_value = 0;
-        self.timer_accumulator = 0.0;
+        self.timer_accumulator = 0;
         self.ch3_mode = 0;
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];

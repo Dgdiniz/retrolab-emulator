@@ -6,10 +6,7 @@
 use retro_core::audio::{AudioChip, AudioChipInfo, ChannelType, IntegerRateConverter, ScopeRing};
 use retro_core::cpu::Clockable;
 
-use super::{
-    Ym2612, YmLevels, CLOCKS_PER_SAMPLE, MAX_OUTPUT_SAMPLES, MAX_TIMER_ACCUMULATOR,
-    SAMPLES_PER_ENVELOPE_STEP,
-};
+use super::{Ym2612, YmLevels, CLOCKS_PER_SAMPLE, MAX_OUTPUT_SAMPLES, SAMPLES_PER_ENVELOPE_STEP};
 
 /// The values a sample stages for the stems: FM channels 1 to 6, then the
 /// DAC, each left and right.
@@ -261,29 +258,24 @@ impl Ym2612 {
         }
     }
 
-    /// Run timers for the given number of input clock cycles.
-    /// Timers tick at the internal FM rate (every 144 input clocks).
+    /// Run the timers for `cycles` input clocks: a tick each 144, every one
+    /// the clocks come to, the clocks short of the next kept for it.
     fn clock_timers(&mut self, cycles: u32) {
         let start = self.timer_accumulator;
-        self.timer_accumulator += cycles as f32;
-        if self.timer_accumulator > MAX_TIMER_ACCUMULATOR {
-            self.timer_accumulator = MAX_TIMER_ACCUMULATOR;
-        }
-        let mut timer_ticks: i32 = 0;
-        while self.timer_accumulator >= 144.0 {
-            self.timer_accumulator -= 144.0;
-            timer_ticks += 1;
-
+        let total = u64::from(start) + u64::from(cycles);
+        let ticks = (total / u64::from(CLOCKS_PER_SAMPLE)) as u32;
+        self.timer_accumulator = (total % u64::from(CLOCKS_PER_SAMPLE)) as u32;
+        for tick in 1..=ticks {
             // In the CSM mode timer A's overflow keys channel 3 on for the
             // sample it falls in, which is made later (`catch_up`): kept
             // until then.
             if self.timers.clock_timer_a() && self.timers.is_csm_mode() {
-                let clock = self.tick_position(cycles, start, timer_ticks);
+                let clock = self.tick_position(cycles, start, tick);
                 self.csm_key_ons.push_back(clock);
             }
         }
-        if timer_ticks > 0 {
-            self.timers.clock_timer_b(timer_ticks);
+        if ticks > 0 {
+            self.timers.clock_timer_b(ticks as i32);
         }
     }
 
@@ -291,8 +283,8 @@ impl Ym2612 {
     /// `tick`, from 1, of a `clock(cycles)` call that found `start`
     /// clocks in the timers' accumulator: each tick comes 144 clocks after
     /// the one before, the first once the accumulator reaches 144.
-    fn tick_position(&self, cycles: u32, start: f32, tick: i32) -> u64 {
-        let into_call = (144.0 * tick as f32 - start) as u64;
+    fn tick_position(&self, cycles: u32, start: u32, tick: u32) -> u64 {
+        let into_call = u64::from(CLOCKS_PER_SAMPLE) * u64::from(tick) - u64::from(start);
         self.position - u64::from(cycles) + into_call
     }
 }

@@ -9,6 +9,11 @@
 //!   samples.
 //! - **Timer B** has an eight-bit period register TB (`$26`) behind a
 //!   divide-by-sixteen, so it overflows every `(256 - TB) * 16` samples.
+//!   The divide-by-sixteen counts every sample from the chip's reset,
+//!   whether timer B runs or not, and a start reloads timer B's count but
+//!   not the divider: the first period after a start is short by the
+//!   samples the divider had counted (Nuked-OPN2's reading of the die;
+//!   ymfm says the same).
 //!
 //! `$27` controls both: bits 0 and 1 run the counters (a counter reloads
 //! when its bit goes from 0 to 1), bits 2 and 3 let an overflow set the
@@ -31,7 +36,8 @@ const STATUS_B: u8 = 0x02;
 
 /// Samples in timer A's longest period (TA = 0).
 const TIMER_A_SPAN: i32 = 1024;
-/// Timer B's longest count (TB = 0), and the samples one count lasts.
+/// Timer B's longest count (TB = 0), and the samples one count lasts: the
+/// turn of its divide-by-sixteen.
 const TIMER_B_SPAN: i32 = 256;
 const TIMER_B_SAMPLES_PER_COUNT: i32 = 16;
 
@@ -52,10 +58,14 @@ pub struct Timers {
     // --- Timer B state ---
     /// Timer B period register (8-bit: 0-255)
     tb_period: u8,
-    /// Samples in one timer B period: `(256 - tb_period) * 16`
-    tb_load: i32,
-    /// Samples left in the current timer B period (counts down from `tb_load`)
-    tb_counter: i32,
+    /// Timer B's counts left in the current period, each a turn of the
+    /// divide-by-sixteen (counts down from `256 - tb_period`, 1 or more).
+    tb_counts: i32,
+    /// The divide-by-sixteen's count, 0 to 15: one each sample from the
+    /// chip's reset, and timer B counts once each time it comes round to
+    /// 0. A savestate's layout holds it in timer B's samples left
+    /// ([`Self::timer_b_samples_left`]).
+    tb_divider: i32,
 
     // --- Control state (register 0x27) ---
     /// The last byte written to register 0x27.
@@ -76,8 +86,8 @@ impl Timers {
             ta_load: TIMER_A_SPAN,
             ta_counter: TIMER_A_SPAN,
             tb_period: 0,
-            tb_load: TIMER_B_SPAN * TIMER_B_SAMPLES_PER_COUNT,
-            tb_counter: TIMER_B_SPAN * TIMER_B_SAMPLES_PER_COUNT,
+            tb_counts: TIMER_B_SPAN,
+            tb_divider: 0,
             mode: 0,
             status: 0,
             timer_a_overflowed_since_check: false,
@@ -103,10 +113,22 @@ impl Timers {
         self.ta_load = TIMER_A_SPAN - i32::from(period);
     }
 
-    /// Register 0x26: timer B's period.
+    /// Register 0x26: timer B's period, which its next start or overflow
+    /// takes.
     pub fn set_timer_b_period(&mut self, value: u8) {
         self.tb_period = value;
-        self.tb_load = (TIMER_B_SPAN - i32::from(value)) * TIMER_B_SAMPLES_PER_COUNT;
+    }
+
+    /// Timer B's counts in one period: `256 - TB`.
+    fn timer_b_load(&self) -> i32 {
+        TIMER_B_SPAN - i32::from(self.tb_period)
+    }
+
+    /// The samples left before timer B overflows, if it runs: its counts
+    /// left, each a turn of the divide-by-sixteen, less the turn the
+    /// divider has run of the first.
+    fn timer_b_samples_left(&self) -> i32 {
+        self.tb_counts * TIMER_B_SAMPLES_PER_COUNT - self.tb_divider
     }
 
     /// Register 0x27: run and flag bits, flag clears, and the CH3 mode.
@@ -117,7 +139,8 @@ impl Timers {
             self.ta_counter = self.ta_load;
         }
         if started & RUN_B != 0 {
-            self.tb_counter = self.tb_load;
+            // The count reloads; the divider runs on as it was.
+            self.tb_counts = self.timer_b_load();
         }
         // Bits 4 and 5 clear timer A's and timer B's flag.
         self.status &= !((value >> 4) & (STATUS_A | STATUS_B));
@@ -148,23 +171,28 @@ impl Timers {
         true
     }
 
-    /// Clock Timer B for `samples` internal samples.
+    /// Clock Timer B for `samples` internal samples: the divide-by-sixteen
+    /// counts each, and timer B, while it runs, counts each time the
+    /// divider comes round to 0, overflowing where its count runs out.
     /// Called once per sample batch in the YM2612 clock cycle.
     pub fn clock_timer_b(&mut self, samples: i32) {
-        if self.mode & RUN_B == 0 {
+        let total = self.tb_divider + samples.max(0);
+        self.tb_divider = total % TIMER_B_SAMPLES_PER_COUNT;
+        let turns = total / TIMER_B_SAMPLES_PER_COUNT;
+        if self.mode & RUN_B == 0 || turns == 0 {
             return;
         }
-        self.tb_counter -= samples;
-        if self.tb_counter > 0 {
+        self.tb_counts -= turns;
+        if self.tb_counts > 0 {
             return;
         }
         if self.mode & FLAG_ON_OVERFLOW_B != 0 {
             self.status |= STATUS_B;
         }
         // A batch can run past more than one period: move on by whole
-        // periods until samples are left in the current one.
-        let period = self.tb_load.max(1);
-        self.tb_counter += period * (1 + (-self.tb_counter) / period);
+        // periods until counts are left in the current one.
+        let period = self.timer_b_load();
+        self.tb_counts += period * (1 + (-self.tb_counts) / period);
     }
 
     // ========================
@@ -245,27 +273,40 @@ impl Default for Timers {
 }
 
 impl Timers {
+    /// The timers as the layout holds them. Timer B's divider has no field
+    /// there: `tb_counter` holds timer B's samples left, as older builds
+    /// held them ([`Self::timer_b_samples_left`]), from which a load works
+    /// out both the divider and the counts left; and `tb_load` the samples
+    /// in a period.
     pub fn to_savestate(&self) -> crate::savestate::Ym2612TimerState {
         crate::savestate::Ym2612TimerState {
             ta_period: self.ta_period,
             ta_load: self.ta_load,
             ta_counter: self.ta_counter,
             tb_period: self.tb_period,
-            tb_load: self.tb_load,
-            tb_counter: self.tb_counter,
+            tb_load: self.timer_b_load() * TIMER_B_SAMPLES_PER_COUNT,
+            tb_counter: self.timer_b_samples_left(),
             mode: self.mode,
             status: self.status,
             timer_a_overflowed_since_check: self.timer_a_overflowed_since_check,
         }
     }
 
+    /// The timers a layout holds. Timer B's samples left are the counts
+    /// left, each sixteen samples, less the divider's count: as the counts
+    /// are 1 or more, the divider is the samples left's shortfall from a
+    /// multiple of sixteen. An older build's samples left, which it kept
+    /// with no divider, read so give the divider and counts that overflow
+    /// timer B after those samples, as that build would have, and each
+    /// period after at its length.
     pub fn from_savestate(&mut self, s: &crate::savestate::Ym2612TimerState) {
         self.ta_period = s.ta_period;
         self.ta_load = s.ta_load;
         self.ta_counter = s.ta_counter;
         self.tb_period = s.tb_period;
-        self.tb_load = s.tb_load;
-        self.tb_counter = s.tb_counter;
+        let samples_left = s.tb_counter.max(1);
+        self.tb_divider = (-samples_left).rem_euclid(TIMER_B_SAMPLES_PER_COUNT);
+        self.tb_counts = (samples_left + self.tb_divider) / TIMER_B_SAMPLES_PER_COUNT;
         self.mode = s.mode;
         self.status = s.status;
         self.timer_a_overflowed_since_check = s.timer_a_overflowed_since_check;
@@ -541,23 +582,93 @@ mod tests {
     }
 
     #[test]
-    fn timer_b_moves_on_by_whole_periods_as_it_would_one_period_at_a_time() {
+    fn timer_b_moves_on_by_whole_periods_as_it_would_one_sample_at_a_time() {
         for period in [0u8, 1, 128, 254, 255] {
             for samples in [1, 7, 16, 100, 4096, 10_000] {
-                let mut timers = Timers::new();
-                timers.set_timer_b_period(period);
-                timers.set_control(RUN_B);
-                let mut expected = timers.tb_counter;
-                for _ in 0..200 {
-                    timers.clock_timer_b(samples);
-                    expected -= samples;
-                    while expected <= 0 {
-                        expected += timers.tb_load;
+                let mut batched = Timers::new();
+                batched.set_timer_b_period(period);
+                batched.set_control(RUN_B | FLAG_ON_OVERFLOW_B);
+                let mut alone = batched.clone();
+                for _ in 0..50 {
+                    batched.clock_timer_b(samples);
+                    for _ in 0..samples {
+                        alone.clock_timer_b(1);
                     }
-                    assert_eq!(timers.tb_counter, expected, "TB={period} batch={samples}");
+                    let state = |timers: &Timers| (timers.tb_counts, timers.tb_divider);
+                    assert_eq!(
+                        state(&batched),
+                        state(&alone),
+                        "TB={period} batch={samples}"
+                    );
+                    assert_eq!(batched.get_status(), alone.get_status());
                 }
             }
         }
+    }
+
+    /// Timer B's divide-by-sixteen counts every sample from the reset,
+    /// whether timer B runs or not, and a start reloads timer B's count,
+    /// not the divider: the first period after a start is short by the
+    /// samples the divider had counted (Nuked-OPN2's reading of the die;
+    /// ymfm says the same).
+    #[test]
+    fn a_start_of_timer_b_leaves_its_divider_running() {
+        let mut timers = Timers::new();
+        timers.set_timer_b_period(0xFF); // one count: sixteen samples
+        timers.clock_timer_b(5); // stopped: the divider counts all the same
+        timers.set_control(RUN_B | FLAG_ON_OVERFLOW_B);
+        timers.clock_timer_b(10);
+        assert_eq!(timers.get_status(), 0, "15 samples counted");
+        timers.clock_timer_b(1);
+        assert_eq!(timers.get_status(), STATUS_B, "the divider came round");
+        // Stopped and started again mid-turn: the first period is the
+        // turn's rest, every one after it sixteen samples.
+        timers.set_control(0x20);
+        timers.clock_timer_b(9);
+        timers.set_control(RUN_B | FLAG_ON_OVERFLOW_B);
+        timers.clock_timer_b(6);
+        assert_eq!(timers.get_status(), 0);
+        timers.clock_timer_b(1);
+        assert_eq!(timers.get_status(), STATUS_B, "7 samples after the start");
+        timers.set_control(0x20 | RUN_B | FLAG_ON_OVERFLOW_B);
+        timers.clock_timer_b(15);
+        assert_eq!(timers.get_status(), 0);
+        timers.clock_timer_b(1);
+        assert_eq!(timers.get_status(), STATUS_B);
+    }
+
+    /// The layout holds timer B's samples left, as older builds did, from
+    /// which a load works out the divider and the counts: a state reads
+    /// back as written, and an older build's samples left overflow timer B
+    /// after as many samples, then every period at its length.
+    #[test]
+    fn timer_b_s_divider_reads_back_from_its_samples_left() {
+        let mut timers = Timers::new();
+        timers.set_timer_b_period(0xF3); // 13 counts, 208 samples
+        timers.set_control(RUN_B | FLAG_ON_OVERFLOW_B);
+        for samples in [1, 5, 16, 40, 100] {
+            timers.clock_timer_b(samples);
+            let mut loaded = Timers::new();
+            loaded.from_savestate(&timers.to_savestate());
+            assert_eq!(
+                (loaded.tb_counts, loaded.tb_divider),
+                (timers.tb_counts, timers.tb_divider)
+            );
+        }
+        // An older build's state: 100 samples left, no divider.
+        let mut older = timers.to_savestate();
+        older.tb_counter = 100;
+        let mut loaded = Timers::new();
+        loaded.from_savestate(&older);
+        loaded.clock_timer_b(99);
+        assert_eq!(loaded.get_status() & STATUS_B, 0);
+        loaded.clock_timer_b(1);
+        assert_eq!(loaded.get_status() & STATUS_B, STATUS_B, "after its 100");
+        loaded.set_control(0x20 | RUN_B | FLAG_ON_OVERFLOW_B);
+        loaded.clock_timer_b(207);
+        assert_eq!(loaded.get_status() & STATUS_B, 0);
+        loaded.clock_timer_b(1);
+        assert_eq!(loaded.get_status() & STATUS_B, STATUS_B, "a period on");
     }
 
     #[test]
@@ -576,14 +687,15 @@ mod tests {
         assert_eq!(timers.get_status(), STATUS_B);
         timers.set_control(0x20 | RUN_A | RUN_B);
         assert_eq!(timers.get_status(), 0);
-        // Still running: no reload. Stopped and started again: a fresh period.
+        // Still running: no reload. Stopped and started again: the count
+        // reloads, the divider runs on.
         timers.set_timer_b_period(0xF0);
         timers.clock_timer_b(3);
-        let mid_period = timers.tb_counter;
+        let mid_period = timers.tb_counts;
         timers.set_control(RUN_A | RUN_B);
-        assert_eq!(timers.tb_counter, mid_period);
+        assert_eq!(timers.tb_counts, mid_period);
         timers.set_control(RUN_A);
         timers.set_control(RUN_A | RUN_B);
-        assert_eq!(timers.tb_counter, 16 * 16);
+        assert_eq!((timers.tb_counts, timers.tb_divider), (16, 3));
     }
 }

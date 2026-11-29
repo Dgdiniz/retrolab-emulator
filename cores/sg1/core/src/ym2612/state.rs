@@ -70,7 +70,7 @@ impl Ym2612 {
             dac_value: self.dac_value,
             dac_start_value: self.dac_start_value,
             clock_accumulator: self.unsampled as f32,
-            timer_accumulator: self.timer_accumulator,
+            timer_accumulator: self.timer_accumulator as f32,
             ch3_mode: self.ch3_mode,
             ch3_fnum: self.ch3_fnum,
             ch3_block: self.ch3_block,
@@ -120,7 +120,10 @@ impl Ym2612 {
         } else {
             unsampled
         };
-        self.timer_accumulator = s.timer_accumulator;
+        // The clocks since the timers' last tick, below 144: a count an
+        // older build kept as a float, never past a tick's worth once its
+        // call ended.
+        self.timer_accumulator = (s.timer_accumulator.max(0.0) as u32) % CLOCKS_PER_SAMPLE;
         self.ch3_mode = s.ch3_mode;
         self.ch3_fnum = s.ch3_fnum;
         self.ch3_block = s.ch3_block;

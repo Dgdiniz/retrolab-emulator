@@ -223,6 +223,33 @@ fn the_dac_takes_its_ninth_bit_from_2c() {
     assert_eq!(ym.channel_outputs[5], (0.0, 0.0));
 }
 
+// The timers count every tick of the input clocks they are given, however
+// many a call brings: a long call keeps them all, as calls of a sample each
+// do, and in the CSM mode each overflow keys channel 3 on.
+#[test]
+fn a_long_clock_call_keeps_every_timer_tick() {
+    let timed = || {
+        let mut ym = Ym2612::new(7_670_454, 44_100);
+        write(&mut ym, 0, 0x24, 0xFF); // timer A: 1024 - 1022 = 2 ticks
+        write(&mut ym, 0, 0x25, 0x02);
+        write(&mut ym, 0, 0x26, 0xF0); // timer B: 16 counts of 16 ticks
+        write(&mut ym, 0, 0x27, 0x8F); // CSM, both run and flag
+        ym
+    };
+    let (mut long, mut short) = (timed(), timed());
+    long.clock(1000 * CLOCKS_PER_SAMPLE + 77);
+    for _ in 0..1000 {
+        short.clock(CLOCKS_PER_SAMPLE);
+    }
+    short.clock(77);
+    let timers = |ym: &Ym2612| format!("{:?}", ym.timers().to_savestate());
+    assert_eq!(timers(&long), timers(&short));
+    assert_eq!(long.timer_accumulator, 77);
+    // The start's key-on and one each two ticks.
+    assert_eq!(long.csm_key_ons.len(), 501);
+    assert_eq!(long.csm_key_ons, short.csm_key_ons);
+}
+
 #[test]
 fn test_dac_registers() {
     let mut ym = Ym2612::new(7_670_454, 44100);

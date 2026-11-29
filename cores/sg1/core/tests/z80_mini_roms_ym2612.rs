@@ -257,10 +257,9 @@ fn test_minirom_timer_b_enable() {
     runner.load_rom(&rom, 0x0000);
     runner.run_until_halt().expect("Should halt");
 
-    // Timer B is clocked inside `clock_timers`, which caps the internal
-    // accumulator at MAX_TIMER_ACCUMULATOR (1152 input clocks ~ 8 ticks
-    // per call). Timer B with period 0xFF needs 16 ticks to overflow,
-    // so we drain in chunks.
+    // Timer B with period 0xFF overflows after one count, a turn of its
+    // divide-by-sixteen: at most 16 of the chip's samples, 2,304 input
+    // clocks, which the clocks below pass many times over.
     let mut scratch = [0.0f32; 4096];
     for _ in 0..20 {
         runner.ym2612_mut().clock(1024);

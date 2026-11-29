@@ -432,17 +432,19 @@ const RECORDED: &[(&str, &str)] = &[
     // The YM2612's LFO divider counts the chip's samples from the reset
     // whether the LFO runs or not: the YM2612's part of the state moves
     // from the first frame, and with it every hash taken after a frame.
-    ("frame 1: state hash", "9987fd1abf9161e9"),
-    ("frame 1: parts", "cpu68k=6b077e1553b1b732 z80=d833438a3ed05bdb vdp=83f41ad2b93b85bb psg=b6e927f44eef2f3c ym2612=686b54fc876525c5 io=3c6fedfeb6914524 bus=93dce42ef61c1e7c timing=f49acf6a880a28eb ram=9c59a697fe657b9c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=0000000000000001 extension=0e564f010725cbe7"),
+    // So does timer B's divide-by-sixteen, which counts every sample from
+    // the reset and which the layout holds in timer B's samples left.
+    ("frame 1: state hash", "e3b254b5eef42792"),
+    ("frame 1: parts", "cpu68k=6b077e1553b1b732 z80=d833438a3ed05bdb vdp=83f41ad2b93b85bb psg=b6e927f44eef2f3c ym2612=0105f832605ea3ea io=3c6fedfeb6914524 bus=93dce42ef61c1e7c timing=f49acf6a880a28eb ram=9c59a697fe657b9c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=0000000000000001 extension=0e564f010725cbe7"),
     // The YM2612's envelopes step on the chip's one envelope counter,
     // twelve bits that skip 0 as they wrap, each keeping the count of its
     // last step where it kept a count of its own: the YM2612's part of the
     // state moves once that counter has wrapped, and with it the hashes
     // taken at frames 60 and 300 and in the PAL machine.
-    ("frame 60: state hash", "bd4392cde4dd0cae"),
-    ("frame 60: parts", "cpu68k=0cc0c7e4121110fe z80=d833438a3ed05bdb vdp=a0e86f1e16e58e83 psg=8df850b6feb55735 ym2612=14ba382c4825b7fc io=5ccb29e732035f28 bus=93dce42ef61c1e7c timing=c8e9547137799345 ram=48632110ad257b4c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000003c extension=0e564f010725cbe7"),
-    ("frame 300: state hash", "088ccfb5220d77eb"),
-    ("frame 300: parts", "cpu68k=62884b7c10d28f84 z80=d833438a3ed05bdb vdp=7ef7614cd4cafe58 psg=21ecffc4b7475dc2 ym2612=f31356d731547118 io=042a3110292eaa1d bus=55e7561ce03d8a3a timing=97f881ccbb702d8e ram=d9ad915fdcd57c38 z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000012c extension=0e564f010725cbe7"),
+    ("frame 60: state hash", "ad57878c6533ebe2"),
+    ("frame 60: parts", "cpu68k=0cc0c7e4121110fe z80=d833438a3ed05bdb vdp=a0e86f1e16e58e83 psg=8df850b6feb55735 ym2612=152482b9ee0331a8 io=5ccb29e732035f28 bus=93dce42ef61c1e7c timing=c8e9547137799345 ram=48632110ad257b4c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000003c extension=0e564f010725cbe7"),
+    ("frame 300: state hash", "37a306b95ca6c8fa"),
+    ("frame 300: parts", "cpu68k=62884b7c10d28f84 z80=d833438a3ed05bdb vdp=7ef7614cd4cafe58 psg=21ecffc4b7475dc2 ym2612=7285bb65ad31c101 io=042a3110292eaa1d bus=55e7561ce03d8a3a timing=97f881ccbb702d8e ram=d9ad915fdcd57c38 z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000012c extension=0e564f010725cbe7"),
     // A savestate holds no wall clock, and its payload's metadata no title:
     // the envelope names the ROM.
     ("the envelope", "envelope 1 | core sg1 | version 3 | rom hash 5bdbda6d2a59f3d8650fdf88c75783d2d48f0468d10570953ffcbeb2cc24105b | payload version 3 | title \"\""),
@@ -474,15 +476,15 @@ const RECORDED: &[(&str, &str)] = &[
     // (`Ym2612Internals`: the keys its operators have still to take and
     // the like), at its none here: the same four hashes cover its bytes.
     ("reset: right after", "hash 7134b2536e35c5e5 | work RAM d96dbf20b7991b11 boots 1 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
-    ("reset: two frames later", "hash 48d8186ee365e9c2 | work RAM 071a9068ba8c33b4 boots 2 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("reset: two frames later", "hash 03bdadc039390d68 | work RAM 071a9068ba8c33b4 boots 2 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // The app's Reset is a power cycle that keeps the save: a new 68000,
     // whose user stack pointer is clear (the reset button keeps it); the
     // mode is kept.
     ("hard_reset: right after", "hash 703a40fb31c8e515 | work RAM eb05052ea5b62325 boots 0 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
-    ("hard_reset: two frames later", "hash d1f83afadb5e41bb | work RAM d3f8a09307d72bfa boots 1 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("hard_reset: two frames later", "hash c30f01036f7ace65 | work RAM d3f8a09307d72bfa boots 1 | save RAM 3eeeb248c6ea2325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // Netplay's power cycle keeps the mode.
     ("power_on_reset: right after", "hash 64cc58d87f63e515 | work RAM eb05052ea5b62325 boots 0 | save RAM 0d65b7532d396325 | mode Running | breakpoints 0 | region ntsc | frames 0"),
-    ("power_on_reset: two frames later", "hash 9811ff7c431a01bb | work RAM d3f8a09307d72bfa boots 1 | save RAM 0d65b7532d396325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
+    ("power_on_reset: two frames later", "hash 0a22b4bada1bce65 | work RAM d3f8a09307d72bfa boots 1 | save RAM 0d65b7532d396325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
     ("sound, frame 1", "1470 samples bb52df4971f656c1"),
     ("sound, frame 60", "1472 samples 768b3ed641a958f9"),
     ("sound, frame 300", "1472 samples c13a61639cc4bff9"),
@@ -495,7 +497,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("set_region_str(pal)", "region pal | refresh 49.7015 | hash f6172878237e2a96"),
     // The machine power-cycled in the region, as the line above; its hash
     // moves with the envelopes' counter, as at frame 60.
-    ("a PAL machine, 60 frames", "frames 60 | hash c5aa4b83835949b3 | refresh 49.7015"),
+    ("a PAL machine, 60 frames", "frames 60 | hash ab454d2515a8d4d9 | refresh 49.7015"),
     ("set_region_str(secam)", "Err(\"unknown region 'secam' (expected 'ntsc' or 'pal')\")"),
 ];
 

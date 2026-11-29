@@ -363,6 +363,62 @@ fn every_extension_written_keeps_loading_and_older_builds_read_past_it() {
     }
 }
 
+/// The extension's fifth set, the YM2612's internal state, in the fixture
+/// of its version: the program keys nothing, starts no CSM and writes no
+/// frequency or DAC bit, so the set holds the frequency latches the
+/// power-on leaves (known, 0) and the rest at its none. A build before the
+/// set reads the extension as its fourth: the same fields, in the same
+/// order, and leaves the fifth set's bytes after them unread.
+#[test]
+fn the_fifth_set_holds_the_ym2612_s_state_and_a_fourth_set_build_reads_past_it() {
+    use sg1_core::psg::PsgLevels;
+    use sg1_core::savestate::{
+        GenesisFrameState, PsgExtension, VdpExtension, Ym2612Extension, Ym2612Internals,
+    };
+    use sg1_core::ym2612::YmLevels;
+
+    let bytes = fs::read(fixture_dir().join("sg1-v3-ext5.state")).expect("the fixture reads");
+    let (_, extension) =
+        SystemSaveState::open(&bytes, None, RomCheck::AnyRom).expect("the fixture opens");
+    assert_eq!(
+        extension.ym2612_internals,
+        Ym2612Internals {
+            frequency_latch: Some(0),
+            ch3_frequency_latch: Some(0),
+            ..Ym2612Internals::default()
+        }
+    );
+
+    // The extension's bytes follow the envelope's: its version, then its
+    // fields.
+    let envelope = deserialize_compressed::<SystemSaveState>(&bytes).expect("the envelope reads");
+    let decompressed = zstd::decode_all(&bytes[4..]).expect("the state decompresses");
+    let end = bincode::serialized_size(&envelope).expect("the envelope's size") as usize;
+    let rest = &decompressed[end..];
+    let version: u32 = bincode::deserialize(rest).expect("the extension's version");
+    assert_eq!(version, 5);
+    type FourthSet = (
+        VdpExtension,
+        Ym2612Extension,
+        PsgExtension,
+        u64,
+        Option<GenesisFrameState>,
+        i64,
+        Vec<(u64, PsgLevels)>,
+        Vec<(u64, YmLevels)>,
+    );
+    let fourth: FourthSet = retro_core::savestate::read_extension_part(&rest[4..])
+        .expect("a build before the fifth set reads the extension");
+    assert_eq!(fourth.0, extension.vdp);
+    assert_eq!(fourth.1, extension.ym2612);
+    assert_eq!(fourth.2, extension.psg);
+    assert_eq!(fourth.3, extension.z80_bus_grant);
+    assert_eq!(fourth.4, extension.frame);
+    assert_eq!(fourth.5, extension.z80_lead);
+    assert_eq!(fourth.6, extension.psg_output);
+    assert_eq!(fourth.7, extension.ym2612_output);
+}
+
 /// The samples the host gets from the frame after `bytes` are loaded into a
 /// machine holding the program, its sound on.
 fn one_frame_after_loading(bytes: &[u8]) -> usize {
