@@ -83,12 +83,9 @@ impl Z80 {
             return (true, cycles);
         }
 
-        // If halted but no interrupt, stay halted
-        // If an interrupt occurs, unhalt but don't process until next check
-        if self.halted && (interrupt_pending || nmi_pending) {
-            self.halted = false;
-        }
-
+        // A halted Z80 runs NOPs until it takes an interrupt (the Zilog
+        // manual: a non-maskable one, or a maskable one while its interrupt
+        // flip-flop is set), so one it does not take leaves it halted.
         (false, 0)
     }
 
@@ -456,6 +453,26 @@ mod tests {
         assert!(processed, "Interrupt should be processed");
         assert_eq!(cycles, 11, "NMI takes 11 cycles");
         assert_eq!(cpu.pc, 0x0066, "NMI has priority");
+    }
+
+    /// A maskable interrupt the Z80 does not take, its interrupts off,
+    /// leaves it halted (the Zilog manual: HALT ends on an interrupt
+    /// accepted).
+    #[test]
+    fn an_interrupt_it_does_not_take_leaves_the_z80_halted() {
+        let mut cpu = Z80::new();
+        let mut ram = Ram::new(0x10000);
+
+        cpu.halted = true;
+        cpu.iff1 = false;
+        cpu.im = 1;
+        cpu.sp = 0x8000;
+
+        let (processed, cycles) = cpu.check_interrupts(&mut ram, true, false);
+
+        assert!(!processed, "interrupts off: not taken");
+        assert_eq!(cycles, 0);
+        assert!(cpu.halted, "still halted");
     }
 
     #[test]

@@ -80,6 +80,65 @@ const fn build_page_table() -> [MemRegion; 256] {
 
 static PAGE_TABLE: [MemRegion; 256] = build_page_table();
 
+/// The source address and the length in words of the transfer from 68000
+/// memory a command armed on the VDP: registers 21 and 22 the source's word
+/// address and register 23's low 7 bits above them (its bit 6 the address's
+/// top bit, which selects work RAM), registers 19 and 20 the length, 0 for
+/// 65,536 words.
+pub(crate) fn memory_transfer_span(vdp: &Vdp) -> (u32, u32) {
+    let regs = vdp.registers();
+    let raw_length = (u16::from(regs[20]) << 8) | u16::from(regs[19]);
+    let length = if raw_length == 0 {
+        0x10000
+    } else {
+        u32::from(raw_length)
+    };
+    let word_address =
+        (u32::from(regs[23] & 0x7F) << 16) | (u32::from(regs[22]) << 8) | u32::from(regs[21]);
+    (word_address << 1, length)
+}
+
+/// Run the transfer from 68000 memory armed on the VDP, `length` words from
+/// `source`, which the VDP reads from the cartridge (read at the 68000's
+/// `cycle`) or work RAM. A 68000 write to the VDP's control port starts
+/// one, and a Z80 write to it at the Z80's window onto the VDP.
+pub(crate) fn run_memory_transfer(
+    vdp: &mut Vdp,
+    mut cartridge: Option<&mut GenesisCartridge>,
+    work_ram: &[u8],
+    cycle: u64,
+    source: u32,
+    length: u32,
+) {
+    let mut buffer = Vec::with_capacity(length as usize * 2);
+    // The 68k-bus DMA increments only reg21/22 (the 16-bit word
+    // counter); reg23 (the 128 KB window base) is never touched,
+    // so the source wraps inside its 128 KB block rather than
+    // crossing the boundary linearly (as the post-DMA
+    // source-register writeback does; checked against
+    // Genesis Plus GX).
+    // VDPFIFOTesting "DMA Transfer Source Wrapping" arms a
+    // transfer one word below the boundary.
+    let window_base = source & 0x00FE0000;
+    let start_word = (source & 0x1FFFF) >> 1;
+    for i in 0..(length * 2) {
+        let word_off = start_word.wrapping_add(i >> 1) & 0xFFFF;
+        let src_addr = window_base | (word_off << 1) | (i & 1);
+        let byte = match PAGE_TABLE[(src_addr >> 16) as usize] {
+            MemRegion::Cartridge => cartridge
+                .as_mut()
+                .map_or(OPEN_BUS, |cart| cart.read_bus(src_addr, cycle, OPEN_BUS)),
+            MemRegion::WorkRam => work_ram
+                .get((src_addr & 0xFFFF) as usize)
+                .copied()
+                .unwrap_or(0xFF),
+            _ => 0xFF,
+        };
+        buffer.push(byte);
+    }
+    vdp.execute_pending_dma(&buffer);
+}
+
 /// Genesis address bus.
 ///
 /// Routes memory accesses to the correct component:
@@ -106,7 +165,8 @@ pub struct AddressBus {
     /// (PC=0, iff1=false, etc.), and clear the flag.
     z80_reset_release_pending: bool,
     /// Z80 bank register (9-bit, shifted left by 15 to get 68K address)
-    /// Built up one bit at a time via writes to 0x6000-0x60FF
+    /// Built up one bit at a time via writes to 0x6000-0x60FF, which the
+    /// 68000 makes at $A06000-$A060FF
     z80_bank_register: u32,
     /// Bit counter for bank register writes (0-8, reset after 9th write)
     z80_bank_bit_count: u8,
@@ -284,9 +344,10 @@ impl AddressBus {
     /// cartridge through its peek ([`Cartridge::peek_bus`]: a coprocessor's
     /// window is neither caught up nor counted, and one whose read would act
     /// reads `0xFF`), work RAM and Z80 RAM
-    /// (`$A00000-$A01FFF`, repeated at `$A02000`, whoever holds the Z80's
-    /// bus); every other address returns 0, since a read of the I/O or VDP
-    /// ports would change them. The VDP's memories have calls of their own.
+    /// (`$A00000-$A01FFF`, repeated at `$A02000` and, with the lower half
+    /// of the Z80's space, at `$A08000`, whoever holds the Z80's bus);
+    /// every other address returns 0, since a read of the I/O or VDP ports
+    /// would change them. The VDP's memories have calls of their own.
     pub fn peek_byte(&self, addr: u32) -> u8 {
         let a = addr & 0x00FFFFFF;
         match a {
@@ -294,7 +355,7 @@ impl AddressBus {
                 .cartridge
                 .as_ref()
                 .map_or(OPEN_BUS, |cart| cart.peek_bus(a, OPEN_BUS)),
-            0xA00000..=0xA03FFF => {
+            0xA00000..=0xA03FFF | 0xA08000..=0xA0BFFF => {
                 let ram = self.memory.z80_ram.as_slice();
                 ram[(a & 0x1FFF) as usize & (ram.len() - 1)]
             }
@@ -498,8 +559,8 @@ impl AddressBus {
             .unwrap_or_default()
     }
 
-    /// Create a Z80Bus with access to PSG, YM2612, bank register, cartridge ROM,
-    /// and the shared Z80 RAM (inside GenesisMemory).
+    /// Create a Z80Bus with access to PSG, YM2612, the VDP's ports, bank
+    /// register, cartridge ROM, and the shared Z80 RAM (inside GenesisMemory).
     ///
     /// The Z80 RAM is part of GenesisMemory, so both the 68K (writing via bus)
     /// and the Z80 (executing via Z80Bus) access the same RAM instance.
@@ -507,6 +568,7 @@ impl AddressBus {
         crate::z80_bus::Z80Bus::new(
             &mut self.psg,
             &mut self.ym2612,
+            &mut self.vdp,
             &mut self.z80_bank_register,
             &mut self.z80_bank_bit_count,
             self.cartridge.as_deref_mut(),
@@ -624,55 +686,16 @@ impl AddressBus {
 
                     // Check if a Memory-to-VRAM DMA was triggered
                     if self.vdp.is_dma_pending() {
-                        let regs = *self.vdp.registers();
-                        let raw_length = ((regs[20] as u16) << 8) | (regs[19] as u16);
-                        let length: u32 = if raw_length == 0 {
-                            0x10000
-                        } else {
-                            raw_length as u32
-                        };
-                        let addr_low = regs[21] as u32;
-                        let addr_mid = regs[22] as u32;
-                        let addr_high = (regs[23] & 0x7F) as u32;
-                        let source = ((addr_high << 16) | (addr_mid << 8) | addr_low) << 1;
-
+                        let (source, length) = memory_transfer_span(&self.vdp);
                         self.record_memory_dma(source, length);
-                        let mut dma_buffer = Vec::with_capacity(length as usize * 2);
-                        let ram_slice = self.memory.work_ram.as_slice();
-                        // The 68k-bus DMA increments only reg21/22 (the 16-bit word
-                        // counter); reg23 (the 128 KB window base) is never touched,
-                        // so the source wraps inside its 128 KB block rather than
-                        // crossing the boundary linearly (as the post-DMA
-                        // source-register writeback does; checked against
-                        // Genesis Plus GX).
-                        // VDPFIFOTesting "DMA Transfer Source Wrapping" arms a
-                        // transfer one word below the boundary.
-                        let window_base = source & 0x00FE0000;
-                        let start_word = (source & 0x1FFFF) >> 1;
-                        for i in 0..(length * 2) {
-                            let word_off = start_word.wrapping_add(i >> 1) & 0xFFFF;
-                            let src_addr = window_base | (word_off << 1) | (i & 1);
-                            let byte = match PAGE_TABLE[(src_addr >> 16) as usize] {
-                                MemRegion::Cartridge => {
-                                    if let Some(ref mut cart) = self.cartridge {
-                                        cart.read_bus(src_addr, mc, OPEN_BUS)
-                                    } else {
-                                        OPEN_BUS
-                                    }
-                                }
-                                MemRegion::WorkRam => {
-                                    let ram_addr = (src_addr & 0xFFFF) as usize;
-                                    if ram_addr < ram_slice.len() {
-                                        ram_slice[ram_addr]
-                                    } else {
-                                        0xFF
-                                    }
-                                }
-                                _ => 0xFF,
-                            };
-                            dma_buffer.push(byte);
-                        }
-                        self.vdp.execute_pending_dma(&dma_buffer);
+                        run_memory_transfer(
+                            &mut self.vdp,
+                            self.cartridge.as_deref_mut(),
+                            self.memory.work_ram.as_slice(),
+                            mc,
+                            source,
+                            length,
+                        );
                     }
                 }
             }
@@ -754,22 +777,21 @@ impl AddressBus {
     /// Read from Z80 address space for the 68000, through its
     /// `$A00000-$A0FFFF` window (called only while it holds the Z80 bus)
     ///
-    /// **Z80 Memory Map (16-bit address space, as the Z80 sees it):**
-    /// - 0x0000-0x1FFF: Z80 RAM (8KB)
-    /// - 0x2000-0x3FFF: Z80 RAM mirror
+    /// **The Z80's space as the 68000 sees it** (Charles MacDonald's
+    /// hardware notes):
+    /// - 0x0000-0x1FFF: Z80 RAM (8KB), repeated at 0x2000-0x3FFF
     /// - 0x4000-0x5FFF: YM2612 (memory-mapped)
-    /// - 0x6000-0x7FFF: Bank register (0x6000-0x60FF), VDP and PSG (0x7F00-0x7FFF)
-    /// - 0x8000-0xFFFF: 68K memory window (banked, 32KB)
+    /// - 0x6000-0x7FFF: Bank register (0x6000-0x60FF, write-only); the VDP at
+    ///   0x7F00-0x7FFF, where an access locks the console up (nothing here)
+    /// - 0x8000-0xFFFF: 0x0000-0x7FFF again: the 68000 cannot reach its own
+    ///   memory through the bank window
     fn z80_read(&mut self, addr: u16) -> u8 {
         match addr {
-            // Z80 RAM (8KB)
-            0x0000..=0x1FFF => {
+            // Z80 RAM (8KB), and its mirror
+            0x0000..=0x3FFF => {
                 let z80_addr = (addr & 0x1FFF) as u32;
                 self.memory.z80_ram.read(z80_addr)
             }
-
-            // Z80 RAM mirror, not mirrored on this side: reads $FF
-            0x2000..=0x3FFF => 0xFF,
 
             // YM2612 (memory-mapped at 0x4000-0x5FFF)
             0x4000..=0x5FFF => {
@@ -780,37 +802,32 @@ impl AddressBus {
             // Bank register
             0x6000..=0x7FFF => 0xFF, // Write-only, so it reads $FF
 
-            // The Z80's banked 68K window. Genesis Plus GX and PicoDrive give the
-            // 68000 no bank window here: they mirror $A00000-$A07FFF.
-            0x8000..=0xFFFF => {
-                // TODO: mirror the lower half, as they do
-                0xFF
-            }
+            // The lower half again
+            0x8000..=0xFFFF => self.z80_read(addr & 0x7FFF),
         }
     }
 
     /// Write to Z80 address space for the 68000, through its
-    /// `$A00000-$A0FFFF` window (called only while it holds the Z80 bus)
-    ///
-    /// **Z80 Memory Map (16-bit address space, as the Z80 sees it):**
-    /// - 0x0000-0x1FFF: Z80 RAM (8KB)
-    /// - 0x2000-0x3FFF: Z80 RAM mirror
-    /// - 0x4000-0x5FFF: YM2612 (memory-mapped)
-    /// - 0x6000-0x7FFF: Bank register (0x6000-0x60FF), VDP and PSG (0x7F00-0x7FFF)
-    /// - 0x8000-0xFFFF: 68K memory window (banked, 32KB)
+    /// `$A00000-$A0FFFF` window (called only while it holds the Z80 bus),
+    /// the map of [`Self::z80_read`]: the bank register takes the 68000's
+    /// writes at 0x6000-0x60FF as it takes the Z80's.
     fn z80_write(&mut self, addr: u16, value: u8) {
         match addr {
-            // Z80 RAM (8KB), the mailbox a sound driver on the Z80 reads
-            0x0000..=0x1FFF => {
-                let z80_addr = (addr & 0x1FFF) as u32;
-                self.memory.z80_ram.write(z80_addr, value);
+            // Z80 RAM (8KB), and its mirror: the mailbox a sound driver on
+            // the Z80 reads, logged at the RAM's own address
+            0x0000..=0x3FFF => {
+                let z80_addr = addr & 0x1FFF;
+                self.memory.z80_ram.write(u32::from(z80_addr), value);
                 if let Some(log) = self.mailbox_log.as_mut() {
-                    log.push((self.m68k_cycle, SoundEvent::Mailbox { port: addr, value }));
+                    log.push((
+                        self.m68k_cycle,
+                        SoundEvent::Mailbox {
+                            port: z80_addr,
+                            value,
+                        },
+                    ));
                 }
             }
-
-            // Z80 RAM mirror, not mirrored on this side: writes are dropped
-            0x2000..=0x3FFF => {}
 
             // YM2612 (memory-mapped at 0x4000-0x5FFF)
             0x4000..=0x5FFF => {
@@ -819,15 +836,18 @@ impl AddressBus {
             }
 
             // Bank register
-            0x6000..=0x7FFF => {
-                // TODO: Implement bank switching
-            }
+            0x6000..=0x60FF => crate::z80_bus::shift_bank_register(
+                &mut self.z80_bank_register,
+                &mut self.z80_bank_bit_count,
+                value,
+            ),
 
-            // The Z80's banked 68K window. Genesis Plus GX and PicoDrive give the
-            // 68000 no bank window here: they mirror $A00000-$A07FFF.
-            0x8000..=0xFFFF => {
-                // TODO: mirror the lower half, as they do
-            }
+            // Nothing at 0x6100-0x7EFF; the VDP at 0x7F00-0x7FFF locks the
+            // console up
+            0x6100..=0x7FFF => {}
+
+            // The lower half again
+            0x8000..=0xFFFF => self.z80_write(addr & 0x7FFF, value),
         }
     }
 }
@@ -967,9 +987,18 @@ impl Addressable for AddressBus {
                     v
                 }
             }
+            // The Z80's space: a word read is one byte access, its byte on
+            // both halves (hardware tests documented with the Exodus
+            // emulator; the result the memory test program memtest68k
+            // shows on a console)
+            0xA00000..=0xA0FFFF => {
+                let byte = u16::from(self.read_byte(addr));
+                (byte << 8) | byte
+            }
             // All other regions: fallback to 2x read_byte
             _ => {
                 let high = self.read_byte(addr) as u16;
+
                 let low = self.read_byte(addr.wrapping_add(1)) as u16;
                 (high << 8) | low
             }
@@ -1027,52 +1056,16 @@ impl Addressable for AddressBus {
 
                     // Check if a Memory-to-VRAM DMA was triggered
                     if self.vdp.is_dma_pending() {
-                        let regs = *self.vdp.registers();
-                        let raw_length = ((regs[20] as u16) << 8) | (regs[19] as u16);
-                        // DMA length 0 means 65536 words (pre-decrementing counter)
-                        let length: u32 = if raw_length == 0 {
-                            0x10000
-                        } else {
-                            raw_length as u32
-                        };
-                        let addr_low = regs[21] as u32;
-                        let addr_mid = regs[22] as u32;
-                        // Use 7 bits: bit 6 of R23 is A23 (selects RAM vs ROM space)
-                        let addr_high = (regs[23] & 0x7F) as u32;
-                        let source = ((addr_high << 16) | (addr_mid << 8) | addr_low) << 1;
-
+                        let (source, length) = memory_transfer_span(&self.vdp);
                         self.record_memory_dma(source, length);
-                        let mut dma_buffer = Vec::with_capacity(length as usize * 2);
-                        let mc = self.m68k_cycle;
-                        let ram_slice = self.memory.work_ram.as_slice();
-                        // Source wraps within its 128 KB window (reg23 base fixed);
-                        // see the matching comment in `write_byte`'s DMA path.
-                        let window_base = source & 0x00FE0000;
-                        let start_word = (source & 0x1FFFF) >> 1;
-                        for i in 0..(length * 2) {
-                            let word_off = start_word.wrapping_add(i >> 1) & 0xFFFF;
-                            let src_addr = window_base | (word_off << 1) | (i & 1);
-                            let byte = match src_addr {
-                                0x000000..=0x7FFFFF => {
-                                    if let Some(ref mut cart) = self.cartridge {
-                                        cart.read_bus(src_addr, mc, OPEN_BUS)
-                                    } else {
-                                        OPEN_BUS
-                                    }
-                                }
-                                0xE00000..=0xFFFFFF => {
-                                    let ram_addr = (src_addr & 0xFFFF) as usize;
-                                    if ram_addr < ram_slice.len() {
-                                        ram_slice[ram_addr]
-                                    } else {
-                                        0xFF
-                                    }
-                                }
-                                _ => 0xFF,
-                            };
-                            dma_buffer.push(byte);
-                        }
-                        self.vdp.execute_pending_dma(&dma_buffer);
+                        run_memory_transfer(
+                            &mut self.vdp,
+                            self.cartridge.as_deref_mut(),
+                            self.memory.work_ram.as_slice(),
+                            self.m68k_cycle,
+                            source,
+                            length,
+                        );
 
                         // Note: Memory-to-VRAM DMA halts the 68K while the bus is occupied,
                         // but MAME's totalcycles counter does NOT include the halt time.
@@ -1185,9 +1178,10 @@ mod tests {
     }
 
     /// The mailbox's log takes the 68000's writes the Z80's RAM takes, each
-    /// at its address with the 68000's cycle: none while it does not hold
-    /// the bus, none to the RAM's mirror (the 68000 writes nothing there)
-    /// or to the YM2612, and a word as its two bytes, the high one first.
+    /// at its address in the RAM with the 68000's cycle: none while it does
+    /// not hold the bus, one through the RAM's mirror at the RAM's own
+    /// address, none to the YM2612, and a word as its two bytes, the high
+    /// one first.
     #[test]
     fn the_mailbox_log_takes_the_writes_the_z80_s_ram_takes() {
         let mut bus = AddressBus::new();
@@ -1208,13 +1202,71 @@ mod tests {
                 (100, mailbox(0x1F00, 0x22)),
                 (120, mailbox(0x1F02, 0x33)),
                 (120, mailbox(0x1F03, 0x44)),
+                (120, mailbox(0x0F00, 0x55)),
             ]
         );
+        assert_eq!(bus.read(0xA00F00), 0x55, "the mirror is the RAM");
         assert!(bus.take_mailbox_log().is_empty(), "taken");
         bus.set_mailbox_log(false);
         bus.write(0xA01F00, 0x66);
         assert!(bus.take_mailbox_log().is_empty(), "stopped");
         assert_eq!(bus.read(0xA01F00), 0x66, "the RAM took it");
+    }
+
+    /// The 68000's view of the Z80's space (Charles MacDonald's hardware
+    /// notes): 0x2000-0x3FFF is the Z80's RAM again, and $A08000-$A0FFFF
+    /// repeats $A00000-$A07FFF, reads and writes alike.
+    #[test]
+    fn the_68000_reaches_the_z80_s_ram_through_its_mirrors() {
+        let mut bus = AddressBus::new();
+        bus.write(0xA11100, 0x01);
+        bus.write(0xA00010, 0x5A);
+        assert_eq!(bus.read(0xA02010), 0x5A, "the RAM's mirror");
+        assert_eq!(bus.read(0xA08010), 0x5A, "the lower half again");
+        assert_eq!(bus.read(0xA0A010), 0x5A, "and its mirror");
+        bus.write(0xA0A020, 0x66);
+        assert_eq!(bus.read(0xA00020), 0x66);
+        bus.write(0xA03F00, 0x77);
+        assert_eq!(bus.read(0xA01F00), 0x77);
+        assert_eq!(
+            bus.peek_byte(0xA08010),
+            0x5A,
+            "and the debugger's view of it"
+        );
+    }
+
+    /// The 68000 writes the bank register at $A06000 as the Z80 writes it at
+    /// 0x6000: nine writes of 1 put the Z80's window on $FF8000, which the
+    /// Z80 then reads there.
+    #[test]
+    fn the_68000_writes_the_bank_register_at_a06000() {
+        let mut bus = AddressBus::new();
+        bus.memory_mut().write_work_ram(0x8000, 0x3C);
+        bus.write(0xA11100, 0x01);
+        for _ in 0..9 {
+            bus.write(0xA06000, 0x01);
+        }
+        assert_eq!(bus.read(0xA06000), 0xFF, "the register is write-only");
+        bus.write(0xA11100, 0x00);
+        assert_eq!(bus.to_savestate().z80_bank_register, 0xFF8000);
+        assert_eq!(bus.create_z80_bus().read(0x8000), 0x3C);
+    }
+
+    /// A word read of the Z80's space is one byte access with its byte on
+    /// both halves, charging the 68000 one stall; a word write is still two
+    /// byte writes.
+    #[test]
+    fn a_word_read_of_the_z80_s_space_is_its_byte_on_both_halves() {
+        let mut bus = AddressBus::new();
+        bus.write(0xA11100, 0x01);
+        bus.write(0xA00010, 0xC0);
+        bus.write(0xA00011, 0x1A);
+        bus.z80_bus_wait_cycles = 0;
+        assert_eq!(bus.read_word(0xA00010), 0xC0C0);
+        assert_eq!(bus.z80_bus_wait_cycles, 1, "one access");
+        bus.write_word(0xA00020, 0x1234);
+        assert_eq!(bus.read(0xA00020), 0x12);
+        assert_eq!(bus.read(0xA00021), 0x34);
     }
 
     #[test]

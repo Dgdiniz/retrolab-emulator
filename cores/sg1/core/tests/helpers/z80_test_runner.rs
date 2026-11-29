@@ -9,6 +9,7 @@ use retro_core::cpu::Addressable;
 use retro_core::memory::Ram;
 use sg1_core::memory::GenesisMemory;
 use sg1_core::psg::Psg;
+use sg1_core::vdp::Vdp;
 use sg1_core::ym2612::Ym2612;
 use sg1_core::z80::Z80;
 use sg1_core::z80_bus::Z80Bus;
@@ -27,6 +28,7 @@ pub struct Z80GenesisTestRunner {
     memory: GenesisMemory,
     psg: Psg,
     ym2612: Ym2612,
+    vdp: Vdp,
     bank_register: u32,
     bank_bit_count: u8,
     max_cycles: u64,
@@ -203,6 +205,7 @@ impl Z80GenesisTestRunner {
             memory: GenesisMemory::new(),
             psg: Psg::new(psg_clock, sample_rate),
             ym2612: Ym2612::new(ym_clock, sample_rate),
+            vdp: Vdp::new(),
             bank_register: 0,
             bank_bit_count: 0,
             max_cycles: 1_000_000,
@@ -235,6 +238,7 @@ impl Z80GenesisTestRunner {
             let mut bus = Z80Bus::new(
                 &mut self.psg,
                 &mut self.ym2612,
+                &mut self.vdp,
                 &mut self.bank_register,
                 &mut self.bank_bit_count,
                 None,
@@ -263,6 +267,7 @@ impl Z80GenesisTestRunner {
             let mut bus = Z80Bus::new(
                 &mut self.psg,
                 &mut self.ym2612,
+                &mut self.vdp,
                 &mut self.bank_register,
                 &mut self.bank_bit_count,
                 None,
@@ -287,6 +292,7 @@ impl Z80GenesisTestRunner {
             let mut bus = Z80Bus::new(
                 &mut self.psg,
                 &mut self.ym2612,
+                &mut self.vdp,
                 &mut self.bank_register,
                 &mut self.bank_bit_count,
                 None,
