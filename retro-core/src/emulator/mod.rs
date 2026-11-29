@@ -404,9 +404,12 @@ pub trait EmulatorCore {
     /// Get audio information.
     fn get_audio_info(&self) -> &AudioInfo;
 
-    /// Enable or disable audio generation.
-    /// When disabled, audio chips still respond to register reads/writes
-    /// (games depend on this), but no samples are generated.
+    /// The sound switch. Off, a frame's sound stays out of the host's ring,
+    /// and the moment it goes off the ring is emptied; the sound chips run
+    /// on as with it on (games depend on their answers), so the machine,
+    /// its stems and its sound log are those of the same frames with it on.
+    /// Switched back on, the next frame's end queues that frame's sound,
+    /// not what the frames before made.
     /// Default: disabled (false) to focus on video/CPU testing.
     fn set_audio_enabled(&mut self, enabled: bool);
 

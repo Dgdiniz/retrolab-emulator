@@ -15,9 +15,10 @@
 //! hear. A mute, the rules say, is the host's mix's alone: it changes
 //! nothing the machine holds, and it lasts until the host lifts it. The
 //! sound switch keeps the sound out of the host's ring and nothing else:
-//! with it off the machine runs as with it on, and the stems and the log
-//! come as they come with it on; switched back on, the next frame queues
-//! that frame's sound, not what the frames before made. Stems
+//! switched off, it empties the ring at once; with it off the machine runs
+//! as with it on, and the stems and the log come as they come with it on;
+//! switched back on, the next frame queues that frame's sound, not what the
+//! frames before made. Stems
 //! only read: armed, they change nothing the machine holds or the host
 //! hears; they hold whole frames, every stem as many sample frames as the
 //! master; and they add up to the master by the layout's rule wherever the
@@ -102,6 +103,7 @@ macro_rules! sound_conformance_tests {
             a_mute_is_the_mixer_s,
             a_mute_is_the_host_s,
             the_sound_switch_keeps_only_the_host_s_copy,
+            the_sound_switched_off_empties_the_host_s_ring,
             the_sound_switched_back_on_queues_one_frame,
             stems_change_nothing,
             stems_cover_whole_frames,
@@ -404,6 +406,32 @@ pub fn the_sound_switch_keeps_only_the_host_s_copy<E: SoundCore>(core: &SoundCor
         silent.state_hash(),
         heard.state_hash(),
         "switched back on, the machine is not the one that kept its sound on"
+    );
+}
+
+/// The sound switched off empties the host's ring at once: what the frames
+/// before it queued and the host had not taken yet goes with the switch,
+/// so from that moment the host reads nothing, as it reads nothing while
+/// the sound stays off.
+pub fn the_sound_switched_off_empties_the_host_s_ring<E: SoundCore>(core: &SoundCoreUnderTest<E>) {
+    let mut emu = core.playing();
+    let _ = emu.get_audio_samples();
+    for _ in 0..3 {
+        emu.render_frame();
+    }
+    assert!(
+        emu.host_audio().available() > 0,
+        "the frames before the switch queued sound for the host"
+    );
+    emu.set_audio_enabled(false);
+    assert_eq!(
+        emu.host_audio().available(),
+        0,
+        "the sound switched off left sound in the host's ring"
+    );
+    assert!(
+        emu.get_audio_samples().is_empty(),
+        "the host read sound after the sound was switched off"
     );
 }
 

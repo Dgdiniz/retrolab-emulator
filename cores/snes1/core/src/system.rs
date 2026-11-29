@@ -1157,13 +1157,17 @@ impl EmulatorCore for SnesEmulator {
     }
 
     /// The sound switch. Off, the frames' sound stays out of the host's
-    /// ring; the APU runs on and its ring keeps the S-DSP's latest samples
-    /// for the debugger's output waveform. On again, what that ring holds
-    /// is dropped, so the next frame's end queues that frame's sound, not
-    /// the sound made while the switch was off.
+    /// ring, and what that ring held is dropped at once; the APU runs on,
+    /// and its own ring keeps the S-DSP's latest samples for the debugger's
+    /// output waveform. On again, what the APU's ring holds is dropped, so
+    /// the next frame's end queues that frame's sound, not the sound made
+    /// while the switch was off.
     fn set_audio_enabled(&mut self, enabled: bool) {
         if enabled && !self.audio_enabled {
             self.bus.apu_mut().discard_pending_audio();
+        }
+        if !enabled {
+            self.host_audio.clear();
         }
         self.audio_enabled = enabled;
     }
