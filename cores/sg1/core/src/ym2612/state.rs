@@ -123,6 +123,10 @@ impl Ym2612 {
         self.ch3_block = s.ch3_block;
         self.csm_key_ons.clear();
         self.csm_keyed = false;
+        // The layout holds no frequency latch: unknown, as an older build
+        // left it, until the extension says.
+        self.frequency_latch = None;
+        self.ch3_frequency_latch = None;
         self.address_latch_part0 = s.address_latch_part0;
         self.address_latch_part1 = s.address_latch_part1;
         self.eg_samples = (s.eg_accumulator.max(0.0) as u32).min(SAMPLES_PER_ENVELOPE_STEP - 1);
@@ -164,8 +168,8 @@ impl Ym2612 {
 
     /// What the chip holds between two of its samples that neither a
     /// register nor the layout shows: the keys its envelopes have still to
-    /// take, each channel's slot 1 key still to latch, and the CSM key-ons
-    /// still to be taken.
+    /// take, each channel's slot 1 key still to latch, the CSM key-ons still
+    /// to be taken, and the latches the frequencies are written through.
     pub fn internals(&self) -> Ym2612Internals {
         Ym2612Internals {
             untaken_keys: std::array::from_fn(|channel| {
@@ -180,6 +184,8 @@ impl Ym2612 {
                 self.channels[channel].operator(0).late_key_pending()
             }),
             csm_key_ons: self.csm_key_ons.iter().copied().collect(),
+            frequency_latch: self.frequency_latch,
+            ch3_frequency_latch: self.ch3_frequency_latch,
         }
     }
 
@@ -198,5 +204,7 @@ impl Ym2612 {
                 .set_late_key_pending(internals.slot1_late_keys[channel]);
         }
         self.csm_key_ons = internals.csm_key_ons.iter().copied().collect();
+        self.frequency_latch = internals.frequency_latch;
+        self.ch3_frequency_latch = internals.ch3_frequency_latch;
     }
 }

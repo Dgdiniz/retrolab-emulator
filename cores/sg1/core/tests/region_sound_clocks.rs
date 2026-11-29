@@ -339,9 +339,10 @@ fn a_chip_moved_to_its_own_clock_keeps_what_it_holds() {
         chip.write_register(0, register, value);
     }
     frames_of(&mut chip, 152_922, 887, true);
-    // A block written alone: the phase increments it left were worked out
-    // before the key code it sets, which working them out again would use.
+    // A frequency written: the chip moved to its clock keeps the phase
+    // increments it worked out.
     chip.write_register(0, 0xA4, 0x34);
+    chip.write_register(0, 0xA0, 0x56);
     let before = format!("{:?}", chip.to_savestate());
     chip.set_clock_freq(YM_PAL);
     assert_eq!(format!("{:?}", chip.to_savestate()), before);

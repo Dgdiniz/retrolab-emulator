@@ -350,25 +350,25 @@ after the refusals => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHash
 loadRom => undefined
 getRomInfo => {checksum: 0, mapper: undefined, region: "Japan, USA, Europe", size: 524288, title: "SOUNDING", title_confidence: "high"}
 after loadRom => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
-after runFrame => {frame: 1n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after runFrame => {frame: 1n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after runUntilVBlank => {frame: 1n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
-after runFrameHeadless => {frame: 2n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after runFrameHeadless => {frame: 2n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 setRegion('PAL') => undefined
 after setRegion('PAL') => {frame: 0n, region: "pal", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 setRegion('pal') again => undefined
-after setRegion('pal') again => {frame: 1n, region: "pal", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after setRegion('pal') again => {frame: 1n, region: "pal", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 setRegion('ntsc') => undefined
-after three frames => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after three frames => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after reset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after hardReset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 after powerOnReset => {frame: 0n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 saveState => {core: "sg1", coreVersion: 3, envelope: 1, rom: "06c4e9786233bc19f9daf61e7f91dcb5b84bc4819c0830fa273261741757896a", stamped: false, type: "Uint8Array"}
-after saveState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after saveState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 loadState => undefined
-after loadState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after loadState => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 getStateHash after loadState, as saved => true
 loadStateAnyRom => undefined
-after loadStateAnyRom => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count"]}
+after loadStateAnyRom => {frame: 3n, region: "ntsc", stateHash: "bigint", stateHashParts: ["cpu68k", "z80", "vdp", "psg", "ym2612", "io", "bus", "timing", "ram", "z80_ram", "cartridge", "frame_count", "extension"]}
 "#,
     );
 }

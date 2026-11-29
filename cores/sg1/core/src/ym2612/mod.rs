@@ -139,6 +139,20 @@ pub struct Ym2612 {
     ch3_fnum: [u16; 4],
     ch3_block: [u8; 4],
 
+    /// The latch every channel's `$A4-$A6` write goes to, in both parts:
+    /// the block and the F-number's top three bits wait there for the next
+    /// `$A0-$A2` write, on any channel, which takes them with its low
+    /// byte (Nuked-OPN2's reading of the die; ymfm keeps the same latch).
+    /// None while unknown, after a load of a state an older build saved:
+    /// an `$A0` write then keeps the channel's own block and top bits, as
+    /// that build did, until the next `$A4`. Machine state: a savestate's
+    /// extension holds it.
+    frequency_latch: Option<u8>,
+
+    /// Channel 3's own latch, which `$AC-$AE` write and the next
+    /// `$A8-$AA` write takes, as `$A0-$A2` take the other.
+    ch3_frequency_latch: Option<u8>,
+
     /// The CSM key-ons not yet taken: in the CSM mode (`$27` bits 7-6 at
     /// 10) timer A's overflow, and a start of timer A, key channel 3's four
     /// operators on for the sample it falls in (Nuked-OPN2's reading of
@@ -283,6 +297,8 @@ impl Ym2612 {
             ch3_mode: 0,
             ch3_fnum: [0; 4],
             ch3_block: [0; 4],
+            frequency_latch: Some(0),
+            ch3_frequency_latch: Some(0),
             csm_key_ons: VecDeque::new(),
             csm_keyed: false,
             address_latch_part0: 0,
@@ -545,6 +561,8 @@ impl Ym2612 {
         self.ch3_mode = 0;
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
+        self.frequency_latch = Some(0);
+        self.ch3_frequency_latch = Some(0);
         self.csm_key_ons.clear();
         self.csm_keyed = false;
         // Channel 3 leaves its special mode: its operators play the
@@ -585,6 +603,8 @@ impl Ym2612 {
         self.ch3_mode = 0;
         self.ch3_fnum = [0; 4];
         self.ch3_block = [0; 4];
+        self.frequency_latch = Some(0);
+        self.ch3_frequency_latch = Some(0);
         self.csm_key_ons.clear();
         self.csm_keyed = false;
         // Channel 3 leaves its special mode: its operators play the

@@ -838,6 +838,13 @@ pub struct Ym2612Internals {
     /// YM2612's record times its samples; the sample made at or after one
     /// keys the channel on for that sample alone. Empty when none waits.
     pub csm_key_ons: Vec<u64>,
+    /// The latch every channel's `$A4-$A6` write goes to, which the next
+    /// `$A0-$A2` write takes (the block and the F-number's top three
+    /// bits): none while unknown, as after a load of a state an older build
+    /// saved, and then a low byte keeps the channel's own.
+    pub frequency_latch: Option<u8>,
+    /// Channel 3's own latch, of `$AC-$AE`, which `$A8-$AA` take.
+    pub ch3_frequency_latch: Option<u8>,
 }
 
 /// The PSG's part of [`GenesisExtension`] as its first version laid it

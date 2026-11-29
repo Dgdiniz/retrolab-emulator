@@ -62,8 +62,8 @@ fn test_clockable_trait() {
     ym.write_register(0, 0x30, 0x01); // OP1: MUL=1
     ym.write_register(0, 0x40, 0x00); // OP1: TL=0 (max volume)
     ym.write_register(0, 0x50, 0x1F); // OP1: AR=31
-    ym.write_register(0, 0xA0, 0xCE); // F-Num low
     ym.write_register(0, 0xA4, 0x22); // Block 4, F-Num high
+    ym.write_register(0, 0xA0, 0xCE); // F-Num low
     ym.write_register(0, 0x28, 0xF0); // Key on all operators, channel 0
 
     // Clock chip using Clockable trait
@@ -93,8 +93,8 @@ fn test_generate_samples() {
     ym.write_register(0, 0x30, 0x01); // OP1: MUL=1
     ym.write_register(0, 0x40, 0x00); // OP1: TL=0
     ym.write_register(0, 0x50, 0x1F); // OP1: AR=31
-    ym.write_register(0, 0xA0, 0xCE); // F-Num low
     ym.write_register(0, 0xA4, 0x22); // Block 4
+    ym.write_register(0, 0xA0, 0xCE); // F-Num low
     ym.write_register(0, 0x28, 0xF0); // Key on
 
     // Generate samples
@@ -133,8 +133,8 @@ fn test_audio_debugger_channel_state() {
     ym.write_register(0, 0x60, 0x10); // OP1: D1R=16
     ym.write_register(0, 0x70, 0x08); // OP1: D2R=8
     ym.write_register(0, 0x80, 0x85); // OP1: SL=8, RR=5
-    ym.write_register(0, 0xA0, 0xCE); // F-Num low = 0xCE
     ym.write_register(0, 0xA4, 0x22); // Block=4, F-Num high=2
+    ym.write_register(0, 0xA0, 0xCE); // F-Num low = 0xCE
 
     // Get channel state before key on
     let state = ym.get_channel_state(0).unwrap();
@@ -193,8 +193,8 @@ fn test_audio_debugger_mute_channel() {
     ym.write_register(0, 0x30, 0x01); // OP1: MUL=1
     ym.write_register(0, 0x40, 0x00); // OP1: TL=0
     ym.write_register(0, 0x50, 0x1F); // OP1: AR=31
-    ym.write_register(0, 0xA0, 0xCE); // F-Num
     ym.write_register(0, 0xA4, 0x22); // Block
+    ym.write_register(0, 0xA0, 0xCE); // F-Num
     ym.write_register(0, 0x28, 0xF0); // Key on
 
     // Generate some samples before mute
@@ -243,8 +243,8 @@ fn test_audio_debugger_waveform() {
     ym.write_register(0, 0x30, 0x01);
     ym.write_register(0, 0x40, 0x00);
     ym.write_register(0, 0x50, 0x1F);
-    ym.write_register(0, 0xA0, 0xCE);
     ym.write_register(0, 0xA4, 0x22);
+    ym.write_register(0, 0xA0, 0xCE);
     ym.write_register(0, 0x28, 0xF0);
 
     // Generate some samples
@@ -328,8 +328,8 @@ fn test_full_integration_flow() {
     }
 
     // Set frequency: F-number 0x2CE, block 4 (~292 Hz)
-    ym.write_register(0, 0xA0, 0xCE);
     ym.write_register(0, 0xA4, 0x22);
+    ym.write_register(0, 0xA0, 0xCE);
 
     // 3. Check channel state before key on
     let state = ym.get_channel_state(0).unwrap();

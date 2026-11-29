@@ -290,15 +290,95 @@ fn a_reset_drops_slot_1_s_late_key() {
 fn test_frequency_registers() {
     let mut ym = Ym2612::new(7_670_454, 44100);
 
-    // Write F-Number low (0xA0 = channel 0)
-    ym.write_register(0, 0xA0, 0xCE);
-
-    // Write F-Number high + Block (0xA4 = channel 0)
+    // Write F-Number high + Block (0xA4 = channel 0): to the latch
     ym.write_register(0, 0xA4, 0x22); // Block 4, F-Num high 2
+    assert_eq!(ym.channel(0).unwrap().operator(0).freq_number, 0);
+
+    // Write F-Number low (0xA0 = channel 0), which takes the latch
+    ym.write_register(0, 0xA0, 0xCE);
 
     let channel = ym.channel(0).unwrap();
     assert_eq!(channel.operator(0).freq_number, 0x2CE);
     assert_eq!(channel.operator(0).block, 4);
+}
+
+// `$A4-$A6` write one latch for every channel, in both parts, which the
+// next `$A0-$A2` write takes with its low byte, on whichever channel; a
+// lone `$A4` changes no frequency. Channel 3's `$AC-$AE` have a latch of
+// their own, which `$A8-$AA` take (Nuked-OPN2's reading of the die; ymfm
+// keeps the same latches).
+#[test]
+fn one_frequency_latch_serves_every_channel_and_channel_3_has_its_own() {
+    let mut ym = Ym2612::new(7_670_454, 44100);
+    let frequency = |ym: &Ym2612, channel: usize, operator: usize| {
+        let op = ym.channel(channel).unwrap().operator(operator);
+        (op.freq_number, op.block)
+    };
+    ym.write_register(0, 0xA4, 0x22); // block 4, top bits 2
+    ym.write_register(1, 0xA1, 0xCE); // channel 5 takes it
+    assert_eq!(frequency(&ym, 4, 0), (0x2CE, 4));
+    assert_eq!(frequency(&ym, 0, 0), (0, 0), "channel 1 untouched");
+    ym.write_register(0, 0xA0, 0x11); // the latch still holds it
+    assert_eq!(frequency(&ym, 0, 0), (0x211, 4));
+    // Channel 3 in its own mode: slot 1 from its own latch, slot 4 from
+    // the other.
+    ym.write_register(0, 0x27, 0x40);
+    ym.write_register(0, 0xAD, 0x1B); // slot 1: block 3, top bits 3
+    ym.write_register(0, 0xA2, 0x01);
+    ym.write_register(0, 0xA9, 0x44);
+    assert_eq!(frequency(&ym, 2, 0), (0x344, 3), "slot 1");
+    assert_eq!(frequency(&ym, 2, 3), (0x201, 4), "slot 4");
+}
+
+// The layout holds no latch: a state an older build saved loads with it
+// unknown, and until the next `$A4` a low byte keeps the channel's own
+// block and top bits, as that build did; the extension's internal state
+// brings the latch back.
+#[test]
+fn an_unknown_latch_keeps_the_channel_s_own_block_until_the_next_a4() {
+    let mut ym = Ym2612::new(7_670_454, 44100);
+    ym.write_register(0, 0xA4, 0x2A); // block 5, top bits 2
+    ym.write_register(0, 0xA0, 0x10);
+    ym.write_register(0, 0xA5, 0x0B); // block 1, top bits 3: channel 2's
+    let state = ym.to_savestate();
+    let internals = ym.internals();
+    let mut older = Ym2612::new(7_670_454, 44100);
+    older.from_savestate(&state, 7_670_454);
+    let mut loaded = Ym2612::new(7_670_454, 44100);
+    loaded.from_savestate(&state, 7_670_454);
+    loaded.restore_internals(&internals);
+    for chip in [&mut ym, &mut older, &mut loaded] {
+        chip.write_register(0, 0xA0, 0x20);
+    }
+    let frequency = |ym: &Ym2612| {
+        let op = ym.channel(0).unwrap().operator(0);
+        (op.freq_number, op.block)
+    };
+    assert_eq!(frequency(&ym), (0x320, 1));
+    assert_eq!(frequency(&loaded), (0x320, 1));
+    assert_eq!(frequency(&older), (0x220, 5), "the channel's own");
+    older.write_register(1, 0xA6, 0x0B);
+    older.write_register(0, 0xA0, 0x20);
+    assert_eq!(frequency(&older), (0x320, 1), "known again");
+}
+
+// The key code is worked out before the phase increment: the detune a
+// frequency write's increment adds is the one of the key code it sets
+// (the chip works the increment out every sample from the registers).
+#[test]
+fn a_frequency_write_detunes_by_the_key_code_it_sets() {
+    let written = |times: usize| {
+        let mut ym = Ym2612::new(7_670_454, 44100);
+        ym.write_register(0, 0x30, 0x71); // operator 1: detune 7, multiple 1
+        for _ in 0..times {
+            ym.write_register(0, 0xA4, 0x3C); // block 7, top bits 4
+            ym.write_register(0, 0xA0, 0xFF);
+        }
+        ym.channel(0).unwrap().operator(0).phase_increment()
+    };
+    // Written twice, the second write's increment reads the key code the
+    // first set: the same as one write's.
+    assert_eq!(written(1), written(2));
 }
 
 #[test]

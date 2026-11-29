@@ -17,6 +17,20 @@ pub(super) const SLOT_OPERATORS: [usize; 4] = [0, 2, 1, 3];
 /// ymfm agree).
 const CH3_FREQUENCY_OPERATORS: [usize; 3] = [1, 0, 2];
 
+/// A frequency's F-number and block from the low byte `low` and a latch
+/// (the block and the F-number's top three bits, as `$A4` writes them):
+/// the latch's when it is known, else the top bits and the block of `own`,
+/// the frequency the low byte replaces.
+fn latched(latch: Option<u8>, low: u8, own: (u16, u8)) -> (u16, u8) {
+    match latch {
+        Some(latch) => (
+            u16::from(latch & 0x07) << 8 | u16::from(low),
+            (latch >> 3) & 0x07,
+        ),
+        None => (own.0 & 0x700 | u16::from(low), own.1),
+    }
+}
+
 impl Ym2612 {
     /// Write to a YM2612 register
     ///
@@ -153,9 +167,11 @@ impl Ym2612 {
     /// order (detune and multiple, total level, rate scaling and attack, AM
     /// and decay, sustain rate, sustain level and release, SSG-EG), the
     /// frequencies (block and high bits before the low byte), channel 3's
-    /// own frequencies, feedback and algorithm, stereo and sensitivities,
-    /// and each channel's keyed operators last. Registers cannot hold an
-    /// envelope's level: a note keyed on starts again from its attack.
+    /// own frequencies, the latches they are written through where those
+    /// writes leave them otherwise, feedback and algorithm, stereo and
+    /// sensitivities, and each channel's keyed operators last. Registers
+    /// cannot hold an envelope's level: a note keyed on starts again from
+    /// its attack.
     pub fn register_image(&self) -> Vec<(u16, u8)> {
         let mut image = Vec::with_capacity(256);
         let mut put = |part: u16, register: u8, value: u8| {
@@ -215,6 +231,19 @@ impl Ym2612 {
             let (number, block) = (self.ch3_fnum[operator], self.ch3_block[operator]);
             put(0, 0xAC + low as u8, block << 3 | (number >> 8) as u8 & 0x07);
             put(0, 0xA8 + low as u8, number as u8);
+        }
+        // The latches the frequencies are written through, where the writes
+        // above leave them at another value than the chip holds: the last
+        // `$A4` above is channel 6's, the last `$AC` slot 2's.
+        let latch = |(number, block): (u16, u8)| block << 3 | (number >> 8) as u8 & 0x07;
+        let last = latch(self.channel_frequency(5));
+        if let Some(held) = self.frequency_latch.filter(|&held| held != last) {
+            put(0, 0xA4, held);
+        }
+        let slot = CH3_FREQUENCY_OPERATORS[2];
+        let last = latch((self.ch3_fnum[slot], self.ch3_block[slot]));
+        if let Some(held) = self.ch3_frequency_latch.filter(|&held| held != last) {
+            put(0, 0xAC, held);
         }
         for (channel, state) in self.channels.iter().enumerate() {
             let (part, low) = places(channel);
@@ -407,92 +436,55 @@ impl Ym2612 {
         match register {
             // Channel 3's own frequencies ([`CH3_FREQUENCY_OPERATORS`]):
             // kept whether its mode runs or not, given to their operators
-            // while it runs.
+            // while it runs. `$AC-$AE` go to channel 3's own latch, which
+            // the next `$A8-$AA` write takes with its low byte.
             0xA8..=0xAA => {
                 let operator = CH3_FREQUENCY_OPERATORS[usize::from(register - 0xA8)];
-                self.ch3_fnum[operator] = (self.ch3_fnum[operator] & 0x700) | u16::from(value);
+                let own = (self.ch3_fnum[operator], self.ch3_block[operator]);
+                let (number, block) = latched(self.ch3_frequency_latch, value, own);
+                self.ch3_fnum[operator] = number;
+                self.ch3_block[operator] = block;
                 self.apply_ch3_operator(operator);
             }
             0xAC..=0xAE => {
-                let operator = CH3_FREQUENCY_OPERATORS[usize::from(register - 0xAC)];
-                self.ch3_fnum[operator] =
-                    (self.ch3_fnum[operator] & 0x0FF) | (u16::from(value & 0x07) << 8);
-                self.ch3_block[operator] = (value >> 3) & 0x07;
-                self.apply_ch3_operator(operator);
+                self.ch3_frequency_latch = Some(value & 0x3F);
             }
 
             0xA0..=0xA2 => {
-                // F-Number (low 8 bits) - per channel
-                let f_num_low = value as u16;
-
-                // Update all operators in the channel (or CH3 OP3 if CH3 special mode)
+                // The F-number's low byte, with the block and top bits the
+                // latch holds; in channel 3's own mode these registers are
+                // slot 4's.
+                let own = self.channel_frequency(channel_idx);
+                let (number, block) = latched(self.frequency_latch, value, own);
                 if channel_idx == 2 && self.ch3_mode != 0 {
-                    // CH3 special mode: only update OP3 (OP0-2 use independent frequencies)
-                    let current_f_num = self.ch3_fnum[3];
-                    let new_f_num = (current_f_num & 0x700) | f_num_low;
-                    self.ch3_fnum[3] = new_f_num;
-                    // Also update the channel's operator
-                    self.channels[channel_idx].operator_mut(3).freq_number = new_f_num;
-                    self.channels[channel_idx]
-                        .operator_mut(3)
-                        .update_phase_increment();
-                    self.channels[channel_idx].operator_mut(3).update_key_code();
-                    // Sync per-operator freq for LFO PM
-                    self.channels[2].op_fnum[3] = new_f_num;
+                    self.ch3_fnum[3] = number;
+                    self.ch3_block[3] = block;
+                    self.channels[2].op_fnum[3] = number;
+                    self.channels[2].op_block[3] = block;
+                    let op = self.channels[2].operator_mut(3);
+                    op.freq_number = number;
+                    op.block = block;
+                    op.update_key_code();
+                    op.update_phase_increment();
                 } else {
-                    // Normal mode: update all operators
-                    let current_f_num = self.channels[channel_idx].operator(0).freq_number;
-                    let new_f_num = (current_f_num & 0x700) | f_num_low;
-                    // Update channel base frequency for LFO PM calculation
-                    let block = self.channels[channel_idx].operator(0).block;
-                    self.channels[channel_idx].set_base_frequency(new_f_num, block);
+                    // The channel's frequency, for the LFO's vibrato, and
+                    // every operator's
+                    self.channels[channel_idx].set_base_frequency(number, block);
                     for i in 0..4 {
-                        self.channels[channel_idx].operator_mut(i).freq_number = new_f_num;
-                        self.channels[channel_idx]
-                            .operator_mut(i)
-                            .update_phase_increment();
-                        self.channels[channel_idx].operator_mut(i).update_key_code();
+                        let op = self.channels[channel_idx].operator_mut(i);
+                        op.freq_number = number;
+                        op.block = block;
+                        op.update_key_code();
+                        op.update_phase_increment();
                     }
                 }
             }
 
             0xA4..=0xA6 => {
-                // F-Number (high 3 bits) and Block - per channel
-                let block = (value >> 3) & 0x07;
-                let f_num_high = (value & 0x07) as u16;
-
-                // Update all operators in the channel (or CH3 OP3 if CH3 special mode)
-                if channel_idx == 2 && self.ch3_mode != 0 {
-                    // CH3 special mode: only update OP3 (OP0-2 use independent frequencies)
-                    let current_f_num = self.ch3_fnum[3];
-                    let new_f_num = (current_f_num & 0xFF) | (f_num_high << 8);
-                    self.ch3_fnum[3] = new_f_num;
-                    self.ch3_block[3] = block;
-                    // Also update the channel's operator
-                    self.channels[channel_idx].operator_mut(3).freq_number = new_f_num;
-                    self.channels[channel_idx].operator_mut(3).block = block;
-                    self.channels[channel_idx]
-                        .operator_mut(3)
-                        .update_phase_increment();
-                    self.channels[channel_idx].operator_mut(3).update_key_code();
-                    // Sync per-operator freq for LFO PM
-                    self.channels[2].op_fnum[3] = new_f_num;
-                    self.channels[2].op_block[3] = block;
-                } else {
-                    // Normal mode: update all operators
-                    let current_f_num = self.channels[channel_idx].operator(0).freq_number;
-                    let new_f_num = (current_f_num & 0xFF) | (f_num_high << 8);
-                    // Update channel base frequency for LFO PM calculation
-                    self.channels[channel_idx].set_base_frequency(new_f_num, block);
-                    for i in 0..4 {
-                        self.channels[channel_idx].operator_mut(i).freq_number = new_f_num;
-                        self.channels[channel_idx].operator_mut(i).block = block;
-                        self.channels[channel_idx]
-                            .operator_mut(i)
-                            .update_phase_increment();
-                        self.channels[channel_idx].operator_mut(i).update_key_code();
-                    }
-                }
+                // The block and the F-number's top bits go to the latch
+                // alone, for every channel: the next `$A0-$A2` write, on any
+                // channel, takes them.
+                self.frequency_latch = Some(value & 0x3F);
             }
 
             0xB0..=0xB2 => {
@@ -538,8 +530,8 @@ impl Ym2612 {
         let op = self.channels[2].operator_mut(operator);
         op.freq_number = fnum;
         op.block = block;
-        op.update_phase_increment();
         op.update_key_code();
+        op.update_phase_increment();
         self.channels[2].op_fnum[operator] = fnum;
         self.channels[2].op_block[operator] = block;
     }
@@ -567,8 +559,8 @@ impl Ym2612 {
                 let op = self.channels[2].operator_mut(operator);
                 op.freq_number = fnum;
                 op.block = block;
-                op.update_phase_increment();
                 op.update_key_code();
+                op.update_phase_increment();
             }
         }
     }

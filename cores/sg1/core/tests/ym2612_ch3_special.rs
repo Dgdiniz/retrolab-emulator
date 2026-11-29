@@ -64,9 +64,10 @@ fn test_ch3_special_mode_disabled_by_default() {
 fn test_ch3_normal_mode_shared_frequency() {
     let mut ym = Ym2612::new(7_670_454, 44100);
 
-    // Write frequency to CH2 (CH3 in hardware terms) in normal mode
-    ym.write_register(0, 0xA2, 0x34); // F-num low
+    // Write frequency to CH2 (CH3 in hardware terms) in normal mode: the
+    // block and top bits to the latch, then the low byte, which takes them
     ym.write_register(0, 0xA6, (3 << 3) | 0x01); // Block=3, F-num high
+    ym.write_register(0, 0xA2, 0x34); // F-num low
 
     // All operators should have the same frequency
     let expected_fnum = 0x134;
@@ -175,8 +176,8 @@ fn test_ch3_special_mode_toggle() {
     let mut ym = Ym2612::new(7_670_454, 44100);
 
     // Start in normal mode, set frequency
-    ym.write_register(0, 0xA2, 0x12);
     ym.write_register(0, 0xA6, (2 << 3) | 0x03); // F-num=0x312, Block=2
+    ym.write_register(0, 0xA2, 0x12);
 
     // All operators should have same frequency
     for op in 0..4 {
@@ -187,12 +188,12 @@ fn test_ch3_special_mode_toggle() {
     ym.write_register(0, 0x27, 0x40);
 
     // Set different frequency for OP0
-    ym.write_register(0, 0xA8, 0x99);
     ym.write_register(0, 0xAC, (7 << 3) | 0x04); // F-num=0x499, Block=7
+    ym.write_register(0, 0xA8, 0x99);
 
     // Set different frequency using normal registers (should only affect OP3)
-    ym.write_register(0, 0xA2, 0x77);
     ym.write_register(0, 0xA6, (6 << 3) | 0x06); // F-num=0x677, Block=6
+    ym.write_register(0, 0xA2, 0x77);
 
     // OP3 should have the new frequency
     assert_eq!(ym.channel(2).unwrap().operator(3).freq_number, 0x677);
@@ -202,8 +203,8 @@ fn test_ch3_special_mode_toggle() {
     ym.write_register(0, 0x27, 0x00);
 
     // Write frequency again in normal mode
-    ym.write_register(0, 0xA2, 0x55);
     ym.write_register(0, 0xA6, (4 << 3) | 0x01); // F-num=0x155, Block=4
+    ym.write_register(0, 0xA2, 0x55);
 
     // All operators should now have the same frequency again
     for op in 0..4 {
@@ -224,12 +225,12 @@ fn test_ch3_special_mode_does_not_affect_other_channels() {
     ym.write_register(0, 0x27, 0x40);
 
     // Set frequency for CH0
-    ym.write_register(0, 0xA0, 0x11);
     ym.write_register(0, 0xA4, (2 << 3) | 0x01); // F-num=0x111, Block=2
+    ym.write_register(0, 0xA0, 0x11);
 
     // Set frequency for CH1
-    ym.write_register(0, 0xA1, 0x22);
     ym.write_register(0, 0xA5, (3 << 3) | 0x02); // F-num=0x222, Block=3
+    ym.write_register(0, 0xA1, 0x22);
 
     // CH0 and CH1 should have shared frequencies for all operators
     for op in 0..4 {

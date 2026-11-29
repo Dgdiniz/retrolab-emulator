@@ -246,13 +246,14 @@ fn test_z80_ym2612_channel_frequency_programming() {
     // Program channel 0 with specific frequency
     // F-num = 0x284, Block = 4 (~262 Hz, C4)
 
+    // Write F-num high + Block (0xA4 for channel 0): the latch the low
+    // byte's write takes
+    ym_write(&mut bus, 0, 0xA4);
+    ym_write(&mut bus, 1, (4 << 3) | 0x02); // Block 4, F-num high bits
+
     // Write F-num low (0xA0 for channel 0)
     ym_write(&mut bus, 0, 0xA0);
     ym_write(&mut bus, 1, 0x84);
-
-    // Write F-num high + Block (0xA4 for channel 0)
-    ym_write(&mut bus, 0, 0xA4);
-    ym_write(&mut bus, 1, (4 << 3) | 0x02); // Block 4, F-num high bits
 
     // Verify frequency was set
     let channel = bus.ym2612().channel(0).unwrap();
@@ -271,18 +272,18 @@ fn test_z80_ym2612_all_channels_independent() {
         let part = if ch_idx < 3 { 0 } else { 1 };
         let ch_offset = (ch_idx % 3) as u8;
 
-        // Write F-num low
-        let reg_low = 0xA0 + ch_offset;
         let port_addr = if part == 0 { 0 } else { 2 };
         let port_data = if part == 0 { 1 } else { 3 };
 
-        ym_write(&mut bus, port_addr, reg_low);
-        ym_write(&mut bus, port_data, (freq & 0xFF) as u8);
-
-        // Write F-num high + Block
+        // Write F-num high + Block, to the latch the low byte's write takes
         let reg_high = 0xA4 + ch_offset;
         ym_write(&mut bus, port_addr, reg_high);
         ym_write(&mut bus, port_data, ((freq >> 8) & 0x07) as u8);
+
+        // Write F-num low
+        let reg_low = 0xA0 + ch_offset;
+        ym_write(&mut bus, port_addr, reg_low);
+        ym_write(&mut bus, port_data, (freq & 0xFF) as u8);
     }
 
     // Verify each channel has its own frequency

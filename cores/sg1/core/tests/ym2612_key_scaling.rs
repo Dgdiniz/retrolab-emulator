@@ -201,6 +201,7 @@ fn test_apply_key_scaling_clamping() {
     // KS=3, high frequency
     ym.write_register(0, 0x50, 0b11011111); // KS=3
     ym.write_register(0, 0xA4, 0b00111100); // Block=7, F-num[10]=1: Key Code 30
+    ym.write_register(0, 0xA0, 0x00); // the low byte, which takes them
 
     let op = ym.channel(0).unwrap().operator(0);
 
@@ -217,6 +218,7 @@ fn test_apply_key_scaling_zero_rate() {
     // KS=3, high frequency
     ym.write_register(0, 0x50, 0b11011111); // KS=3
     ym.write_register(0, 0xA4, 0b00111100); // Block=7
+    ym.write_register(0, 0xA0, 0x00);
 
     let op = ym.channel(0).unwrap().operator(0);
 
@@ -231,8 +233,11 @@ fn test_key_code_updates_with_frequency() {
     // Initial: Block=0, F-num=0 -> Key Code = 0
     assert_eq!(ym.channel(0).unwrap().operator(0).get_key_code(), 0);
 
-    // Update Block
+    // Update Block: it waits in the latch for the low byte's write, which
+    // takes it
     ym.write_register(0, 0xA4, 0b00001000); // Block=1
+    assert_eq!(ym.channel(0).unwrap().operator(0).get_key_code(), 0);
+    ym.write_register(0, 0xA0, 0x00);
     assert_eq!(
         ym.channel(0).unwrap().operator(0).get_key_code(),
         4,
@@ -241,6 +246,7 @@ fn test_key_code_updates_with_frequency() {
 
     // Update F-num bit 10
     ym.write_register(0, 0xA4, 0b00001100); // Block=1, F-num[10]=1
+    ym.write_register(0, 0xA0, 0x00);
     assert_eq!(
         ym.channel(0).unwrap().operator(0).get_key_code(),
         6,

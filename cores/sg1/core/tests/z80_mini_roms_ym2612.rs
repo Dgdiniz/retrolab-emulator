@@ -330,8 +330,8 @@ fn test_minirom_channel_frequency() {
         // Program frequency for channel 0
         // F-Number = 0x123 (low 8 bits = 0x23, high 3 bits = 0x01)
         // Block = 5
-        .ym_write_part0(0xA0, 0x23) // F-Number low
         .ym_write_part0(0xA4, 0x29) // Block (5) | F-Number high (1) = (5<<3)|1 = 0x29
+        .ym_write_part0(0xA0, 0x23) // F-Number low, which takes them
         .halt()
         .build();
 
@@ -352,23 +352,23 @@ fn test_minirom_channel_frequency() {
 fn test_minirom_all_channels_frequency() {
     let rom = Z80RomBuilder::new(0x0000)
         // Channel 0 (Part 0): F-Number = 0x100, Block = 1 -> 0xA4 = (1<<3)|1 = 0x09
-        .ym_write_part0(0xA0, 0x00)
         .ym_write_part0(0xA4, 0x09)
+        .ym_write_part0(0xA0, 0x00)
         // Channel 1 (Part 0): F-Number = 0x211, Block = 2 -> 0xA5 = (2<<3)|2 = 0x12
-        .ym_write_part0(0xA1, 0x11)
         .ym_write_part0(0xA5, 0x12)
+        .ym_write_part0(0xA1, 0x11)
         // Channel 2 (Part 0): F-Number = 0x322, Block = 3 -> 0xA6 = (3<<3)|3 = 0x1B
-        .ym_write_part0(0xA2, 0x22)
         .ym_write_part0(0xA6, 0x1B)
+        .ym_write_part0(0xA2, 0x22)
         // Channel 3 (Part 1): F-Number = 0x433, Block = 4 -> 0xA4 = (4<<3)|4 = 0x24
-        .ym_write_part1(0xA0, 0x33)
         .ym_write_part1(0xA4, 0x24)
+        .ym_write_part1(0xA0, 0x33)
         // Channel 4 (Part 1): F-Number = 0x544, Block = 5 -> 0xA5 = (5<<3)|5 = 0x2D
-        .ym_write_part1(0xA1, 0x44)
         .ym_write_part1(0xA5, 0x2D)
+        .ym_write_part1(0xA1, 0x44)
         // Channel 5 (Part 1): F-Number = 0x655, Block = 6 -> 0xA6 = (6<<3)|6 = 0x36
-        .ym_write_part1(0xA2, 0x55)
         .ym_write_part1(0xA6, 0x36)
+        .ym_write_part1(0xA2, 0x55)
         .halt()
         .build();
 
@@ -547,8 +547,8 @@ fn test_minirom_full_channel_setup() {
         // 2. Set stereo and PMS/AMS
         .ym_write_part0(0xB4, 0xC0) // Both speakers
         // 3. Set frequency
-        .ym_write_part0(0xA0, 0x00)
         .ym_write_part0(0xA4, 0x30) // Block 6 (bits 5-3)
+        .ym_write_part0(0xA0, 0x00)
         // 4. Setup all 4 operators
         // Operator 0
         .ym_write_part0(0x30, 0x01) // Multiple 1
