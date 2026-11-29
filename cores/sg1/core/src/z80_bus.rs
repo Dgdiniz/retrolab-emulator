@@ -101,6 +101,13 @@ impl<'a> Z80Bus<'a> {
         std::mem::take(&mut self.bank_accesses)
     }
 
+    /// The master clocks a transfer from 68000 memory still holds the
+    /// 68000's bus for ([`Vdp::pending_dma_stall_mclks`]): an access the
+    /// Z80 makes to that bus meanwhile waits for the transfer's end.
+    pub fn pending_dma_stall_mclks(&self) -> u64 {
+        self.vdp.pending_dma_stall_mclks()
+    }
+
     /// Clock the YM2612 for the given number of 68K cycles.
     /// Used for interleaving Z80 and YM2612 execution to ensure
     /// DAC writes are reflected in sample generation promptly.

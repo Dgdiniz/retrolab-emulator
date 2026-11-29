@@ -11,7 +11,7 @@ use crate::timing::GenesisTiming;
 use crate::z80_bus::{Z80Bus, BANK_HOLD_CYCLES, BANK_WAIT_CYCLES};
 use retro_core::cpu::Clockable;
 use retro_core::frame::{Flow, StepHooks, Stepped};
-use retro_core::sub_clock::SubClock;
+use retro_core::sub_clock::{ClockRatio, SubClock};
 
 use retro_core::*;
 
@@ -21,7 +21,8 @@ impl GenesisEmulator {
     /// clock keeps as its lead, so the frame's steps pay them back when it
     /// goes on. The YM2612 keeps up with the Z80; the PSG keeps to the
     /// master clock. A read or write through the bank window waits as in a
-    /// frame; the 68000, which the host holds still, loses nothing to it.
+    /// frame, for the end of a transfer that holds the 68000's bus too; the
+    /// 68000, which the host holds still, loses nothing to it.
     pub(super) fn step_z80(&mut self) -> StepResult {
         self.release_z80_reset();
 
@@ -43,6 +44,7 @@ impl GenesisEmulator {
 
         // Check for interrupts before stepping
         let z80_irq = self.z80_irq_pending;
+        let divider = u64::from(self.region.cpu_divider().max(1));
         let mut z80_bus = self.bus.create_z80_bus();
         let (processed, irq_cycles) = self.z80.check_interrupts(&mut z80_bus, z80_irq, false);
         let mut total_cycles = 0u32;
@@ -68,10 +70,20 @@ impl GenesisEmulator {
 
         // Execute one Z80 instruction
         let cycles = self.z80.step(&mut z80_bus);
-        total_cycles += cycles + z80_bus.take_bank_accesses() * BANK_WAIT_CYCLES;
+        let banked = z80_bus.take_bank_accesses();
+        total_cycles += cycles + banked * BANK_WAIT_CYCLES;
 
         // The Z80 ran past the present, the YM2612 following it
         self.line.z80_clock.ran(total_cycles);
+        if banked > 0 {
+            let wait = Self::transfer_wait(
+                &self.line.z80_clock,
+                z80_bus.pending_dma_stall_mclks(),
+                divider,
+            );
+            self.line.z80_clock.ran(wait);
+            total_cycles += wait;
+        }
         self.line.z80_executed += total_cycles;
         self.line.ym_clocked +=
             Self::ym_follows_z80(&mut self.line.ym_clock, &self.line.z80_clock, &mut z80_bus);
@@ -396,6 +408,23 @@ impl GenesisEmulator {
         }
     }
 
+    /// The Z80's cycles still to wait after an access it made to the
+    /// 68000's bus, its clock `clock` standing where the access ended, while
+    /// a transfer from 68000 memory holds that bus for `rest_mclks` master
+    /// clocks more: the access completes when the transfer ends (Kabuto's
+    /// measurements, md.railgun.works and Mask of Destiny: the Z80 is not
+    /// granted the 68000's bus until the transfer is done), so the Z80
+    /// stands at the 68000 cycle the held 68000 resumes on.
+    #[inline(always)]
+    pub(super) fn transfer_wait(clock: &SubClock<Z80Ratio>, rest_mclks: u64, divider: u64) -> u32 {
+        if rest_mclks == 0 {
+            return 0;
+        }
+        let rest = rest_mclks.div_ceil(divider);
+        let (due, _) = Z80Ratio::default().split(rest, clock.credit());
+        (due as i64 - clock.lead()).max(0) as u32
+    }
+
     /// The YM2612 brought to the Z80's place where it stands behind it, so
     /// a write the Z80 makes lands at the Z80's own time. Returns the
     /// clocks it was given.
@@ -421,8 +450,10 @@ impl GenesisEmulator {
     /// instruction and at a line's start and end. Each read or write it
     /// makes through the bank window waits for the 68000's bus, and holds
     /// the 68000 off it: that time passes on the master clock once the
-    /// Z80 has run, the 68000 running none of it. Returns the 68000's
-    /// cycles held.
+    /// Z80 has run, the 68000 running none of it. While a transfer from
+    /// 68000 memory holds that bus, the access waits for the transfer's
+    /// end, and the Z80 runs nothing more before it ([`Self::transfer_wait`]).
+    /// Returns the 68000's cycles held.
     #[inline(always)]
     pub(super) fn catch_up_z80<H: StepHooks<Self>>(
         &mut self,
@@ -443,6 +474,7 @@ impl GenesisEmulator {
         let mut ym_clocked = run.ym_clocked;
         let mut instructions = 0u32;
         let mut held = 0u32;
+        let divider = u64::from(self.region.cpu_divider().max(1));
         hooks.chip_start("Z80");
         {
             let mut z80_bus = self.bus.create_z80_bus();
@@ -466,8 +498,14 @@ impl GenesisEmulator {
                 let banked = z80_bus.take_bank_accesses();
                 let zc = zc + banked * BANK_WAIT_CYCLES;
                 held += banked * BANK_HOLD_CYCLES;
-                executed += zc;
                 clock.ran(zc);
+                let wait = if banked > 0 {
+                    Self::transfer_wait(&clock, z80_bus.pending_dma_stall_mclks(), divider)
+                } else {
+                    0
+                };
+                clock.ran(wait);
+                executed += zc + wait;
                 ym_clocked += Self::ym_follows_z80(&mut ym, &clock, &mut z80_bus);
                 instructions += 1;
             }

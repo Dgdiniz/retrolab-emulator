@@ -1343,3 +1343,36 @@ fn disassembly_views_leave_the_vdp_ports_alone() {
     bus.write_word(0xC00000, 0x1234);
     assert_eq!(&genesis.vdp().get_vram()[0..2], &[0x12, 0x34]);
 }
+
+/// An access the Z80 makes to the 68000's bus while a transfer from 68000
+/// memory holds that bus waits for the transfer's end: the wait stands the
+/// Z80 where, once the master time reaches the 68000 cycle the transfer
+/// ends on, it neither owes nor leads, whatever the clock's credit; a Z80
+/// already past that point waits nothing, and with no transfer nothing.
+#[test]
+fn a_z80_access_during_a_transfer_waits_for_its_end() {
+    use retro_core::sub_clock::SubClock;
+    let divider = 7;
+    let mut waited = 0;
+    for master in [0u64, 1, 2, 7, 13, 14, 1_000_003] {
+        for lead in [-40i64, -3, 0, 5] {
+            for rest_mclks in [1u64, 6, 7, 8, 3_420, 40_001] {
+                let mut clock = SubClock::at(frame::Z80Ratio::default(), master).with_lead(lead);
+                let wait = GenesisEmulator::transfer_wait(&clock, rest_mclks, divider);
+                waited += usize::from(wait > 0);
+                clock.ran(wait);
+                clock.pass_to(master + rest_mclks.div_ceil(divider));
+                let case = format!("master {master}, lead {lead}, rest {rest_mclks}");
+                assert!(!clock.owes(), "{case}: owes nothing at the end");
+                if wait > 0 {
+                    assert_eq!(clock.lead(), 0, "{case}: waits to the end, no further");
+                }
+            }
+        }
+    }
+    assert!(waited > 100, "the cases wait");
+    let ahead = SubClock::at(frame::Z80Ratio::default(), 0).with_lead(1_000);
+    assert_eq!(GenesisEmulator::transfer_wait(&ahead, 3_420, divider), 0);
+    let idle = SubClock::at(frame::Z80Ratio::default(), 0).with_lead(-5);
+    assert_eq!(GenesisEmulator::transfer_wait(&idle, 0, divider), 0);
+}
