@@ -79,12 +79,18 @@ impl Ym2612 {
                             self.logs_keys().then(|| self.keyed_operators(channel_idx));
                         // Key-on bits 4-7 name the chip's slots 1-4, and
                         // slots 2 and 3 are operators 3 and 2 in our order.
+                        // Slot 1 takes its key a sample after the others
+                        // ([`super::Operator::key_late`]).
                         let op_bits = (value >> 4) & 0x0F;
                         for (i, &op_idx) in SLOT_OPERATORS.iter().enumerate() {
-                            if (op_bits & (1 << i)) != 0 {
-                                self.channels[channel_idx].operator_mut(op_idx).key_on();
+                            let on = (op_bits & (1 << i)) != 0;
+                            let operator = self.channels[channel_idx].operator_mut(op_idx);
+                            if i == 0 {
+                                operator.key_late(on);
+                            } else if on {
+                                operator.key_on();
                             } else {
-                                self.channels[channel_idx].operator_mut(op_idx).key_off();
+                                operator.key_off();
                             }
                         }
                         if let Some(before) = keyed_before {

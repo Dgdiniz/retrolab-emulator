@@ -155,11 +155,12 @@ fn test_ym2612_key_on_via_z80() {
     ym_write(&mut bus, 0, 0x28);
     ym_write(&mut bus, 1, 0xF0); // All ops (0xF0), channel 0
 
-    // Verify operators are keyed on
+    // Verify operators are keyed on, as the registers key them (slot 1's
+    // envelope takes the key a sample after the others')
     let channel = bus.ym2612().channel(0).unwrap();
     for op in 0..4 {
         assert!(
-            channel.operator(op).envelope().is_key_on(),
+            channel.operator(op).is_key_on(),
             "Operator {} should be keyed on",
             op
         );
@@ -169,11 +170,11 @@ fn test_ym2612_key_on_via_z80() {
     ym_write(&mut bus, 0, 0x28);
     ym_write(&mut bus, 1, 0x00); // No ops, channel 0
 
-    // Verify operators are keyed off
+    // Verify operators are keyed off, as the registers key them
     let channel = bus.ym2612().channel(0).unwrap();
     for op in 0..4 {
         assert!(
-            !channel.operator(op).envelope().is_key_on(),
+            !channel.operator(op).is_key_on(),
             "Operator {} should be keyed off",
             op
         );

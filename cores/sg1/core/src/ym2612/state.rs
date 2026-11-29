@@ -1,5 +1,7 @@
-//! The YM2612 into and out of the savestate's layout, and its busy time
-//! into and out of the extension after it.
+//! The YM2612 into and out of the savestate's layout, and what the layout
+//! has no place for, its busy time and the internal state the extension's
+//! fifth set holds (`Ym2612Internals`), into and out of the extension
+//! after it.
 //!
 //! The layout's fields keep the meaning older builds give them, which made
 //! the chip's samples at the host's rate: each operator's phase increment
@@ -9,7 +11,7 @@
 //! was, and the samples since the envelopes last stepped where theirs was.
 
 use super::{Ym2612, CLOCKS_PER_SAMPLE, SAMPLES_PER_ENVELOPE_STEP};
-use crate::savestate::{Ym2612Extension, Ym2612State};
+use crate::savestate::{Ym2612Extension, Ym2612Internals, Ym2612State};
 
 /// The host's rate older builds made the chip's samples at, the rate the
 /// increments a savestate holds are scaled for.
@@ -145,5 +147,40 @@ impl Ym2612 {
     /// Samples an older build made at the host's rate are not read.
     pub fn restore_extension(&mut self, extension: Ym2612Extension) {
         self.busy_counter = extension.busy;
+    }
+
+    /// What the chip holds between two of its samples that neither a
+    /// register nor the layout shows: the keys its envelopes have still to
+    /// take, and each channel's slot 1 key still to latch.
+    pub fn internals(&self) -> Ym2612Internals {
+        Ym2612Internals {
+            untaken_keys: std::array::from_fn(|channel| {
+                std::array::from_fn(|operator| {
+                    self.channels[channel]
+                        .operator(operator)
+                        .envelope()
+                        .key_untaken()
+                })
+            }),
+            slot1_late_keys: std::array::from_fn(|channel| {
+                self.channels[channel].operator(0).late_key_pending()
+            }),
+        }
+    }
+
+    /// Make the chip's internal state `internals`', after
+    /// [`Self::from_savestate`], which leaves no key waiting.
+    pub fn restore_internals(&mut self, internals: &Ym2612Internals) {
+        for (channel, state) in self.channels.iter_mut().enumerate() {
+            for operator in 0..4 {
+                state
+                    .operator_mut(operator)
+                    .envelope_mut()
+                    .set_key_untaken(internals.untaken_keys[channel][operator]);
+            }
+            state
+                .operator_mut(0)
+                .set_late_key_pending(internals.slot1_late_keys[channel]);
+        }
     }
 }

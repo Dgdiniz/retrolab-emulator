@@ -623,10 +623,13 @@ pub struct GenesisExtension {
     /// chip's record, which the frame's end takes); empty when it holds no
     /// sample.
     pub ym2612_output: Vec<(u64, crate::ym2612::YmLevels)>,
+    /// What the YM2612 holds between two of its samples that no register
+    /// shows: the keys its operators have still to take.
+    pub ym2612_internals: Ym2612Internals,
 }
 
 impl retro_core::savestate::SavestateExtension for GenesisExtension {
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     /// The state hash reads what the machine holds, not the chips' records
     /// of the frame so far: they are the frame's sound, which a load plays
@@ -645,15 +648,42 @@ impl retro_core::savestate::SavestateExtension for GenesisExtension {
             z80_lead: self.z80_lead,
             psg_output: Vec::new(),
             ym2612_output: Vec::new(),
+            ym2612_internals: self.ym2612_internals.clone(),
         })
     }
 
     /// Version 1, written before the Z80's lead (the Z80 at the present),
-    /// version 2, before the PSG's record, and version 3, before the
-    /// YM2612's. The samples their `psg.samples` and `ym2612.samples` hold,
-    /// made at the host's rate, are not read: a frame stopped part of the
-    /// way through plays a chip whose record the state lacks from the load.
+    /// version 2, before the PSG's record, version 3, before the YM2612's,
+    /// and version 4, before the YM2612's internal state, which a load of
+    /// one takes at its none: no key waits to be taken. The samples their
+    /// `psg.samples` and `ym2612.samples` hold, made at the host's rate,
+    /// are not read: a frame stopped part of the way through plays a chip
+    /// whose record the state lacks from the load.
     fn read_older(version: u32, bytes: &[u8]) -> Result<Self, String> {
+        if version == 4 {
+            let (vdp, ym2612, psg, z80_bus_grant, frame, z80_lead, psg_output, ym2612_output) =
+                retro_core::savestate::read_extension_part::<(
+                    VdpExtension,
+                    Ym2612Extension,
+                    PsgExtension,
+                    u64,
+                    Option<GenesisFrameState>,
+                    i64,
+                    Vec<(u64, crate::psg::PsgLevels)>,
+                    Vec<(u64, crate::ym2612::YmLevels)>,
+                )>(bytes)?;
+            return Ok(Self {
+                vdp,
+                ym2612,
+                psg,
+                z80_bus_grant,
+                frame,
+                z80_lead,
+                psg_output,
+                ym2612_output,
+                ym2612_internals: Ym2612Internals::default(),
+            });
+        }
         if version == 3 {
             let (vdp, ym2612, psg, z80_bus_grant, frame, z80_lead, psg_output) =
                 retro_core::savestate::read_extension_part::<(
@@ -674,6 +704,7 @@ impl retro_core::savestate::SavestateExtension for GenesisExtension {
                 z80_lead,
                 psg_output,
                 ym2612_output: Vec::new(),
+                ym2612_internals: Ym2612Internals::default(),
             });
         }
         let (vdp, ym2612, psg, z80_bus_grant, frame, z80_lead) = match version {
@@ -711,6 +742,7 @@ impl retro_core::savestate::SavestateExtension for GenesisExtension {
             z80_lead,
             psg_output: Vec::new(),
             ym2612_output: Vec::new(),
+            ym2612_internals: Ym2612Internals::default(),
         })
     }
 }
@@ -783,6 +815,23 @@ pub struct Ym2612Extension {
     /// build that makes them reads; written empty (the YM2612's record is
     /// in [`GenesisExtension::ym2612_output`]).
     pub samples: Vec<f32>,
+}
+
+/// The YM2612's internal state in [`GenesisExtension`], from its fifth set:
+/// what the chip holds between two of its samples that neither a register
+/// nor the layout shows, each part at its none when nothing waits.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Ym2612Internals {
+    /// Each operator whose envelope has a change of its key still to take,
+    /// which the next sample takes (a key-on or a key-off): the key as its
+    /// last sample took it is the other one. Channels 1 to 6, each one's
+    /// operators in this core's order (S1, S3, S2, S4); all clear where no
+    /// key was written in the chip's last sample.
+    pub untaken_keys: [[bool; 4]; 6],
+    /// Each channel whose slot 1 has a key from a `$28` write still to
+    /// latch, which it takes a sample after the other three slots: the
+    /// opposite of the key its envelope holds.
+    pub slot1_late_keys: [bool; 6],
 }
 
 /// The PSG's part of [`GenesisExtension`] as its first version laid it

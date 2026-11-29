@@ -73,8 +73,9 @@ fn test_operator_with_envelope_release() {
         max_output_on = max_output_on.max(out.abs());
     }
 
-    // Key off (release)
+    // Key off (release), which the next sample takes
     op.key_off();
+    op.clock(0);
     assert_eq!(op.envelope().get_state(), EnvelopeState::Release);
 
     // Clock through release

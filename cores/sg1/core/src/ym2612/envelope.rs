@@ -126,7 +126,8 @@ pub enum EnvelopeState {
     Sustain,
     /// Release phase - envelope increasing to silence
     Release,
-    /// Off - no sound, waiting for key on
+    /// Off - no sound, waiting for key on: the release at its end, the key
+    /// off
     Off,
 }
 
@@ -160,12 +161,18 @@ pub struct EnvelopeGenerator {
 
     /// The envelope clock's count at the envelope's last step: the chip has
     /// one envelope counter, which every operator steps on
-    /// ([`Self::clock_at`]), so where a note's first step falls in its
-    /// rate's period is where the counter stands, not where the note began.
+    /// ([`Self::sample`]), so where a note's first step falls in its rate's
+    /// period is where the counter stands, not where the note began.
     counter: u32,
 
-    /// Key on/off state
+    /// The key the envelope is given: the next sample takes a change of it,
+    /// a key-on where the key was off, a key-off where it was on.
     key_on: bool,
+
+    /// The key as the envelope's last sample took it, which the next sample
+    /// compares the key with. Machine state: a savestate's extension holds
+    /// where it differs from the key.
+    key_was_on: bool,
 
     // ===== Key Scaling (set by Operator) =====
     /// The operator's key code (0-31), which the rate scaling reads.
@@ -181,14 +188,15 @@ pub struct EnvelopeGenerator {
     /// SSG-EG mode (4-bit value from register 0x90)
     ssg_eg_mode: u8,
 
-    /// SSG-EG inversion flag: whether the current SSG-EG cycle runs upside
-    /// down. Toggled by alternate mode on each SSG-EG cycle.
-    /// Actual output inversion = ssg_eg_inverted XOR ssg_eg_attack().
+    /// SSG-EG's direction: whether its cycle runs upside down. The
+    /// alternating shapes turn it over at each cycle's end; the output is
+    /// turned over where it and the mode's attack bit differ, while the key
+    /// is on; with SSG-EG off it is clear.
     ssg_eg_inverted: bool,
 
-    /// Flag set when SSG-EG cycle requests a phase generator reset.
-    /// The operator should check this flag, reset phase if set, then clear it.
-    pub ssg_phase_reset: bool,
+    /// The attenuation the envelope gave its last output: the level the
+    /// sample before left, turned over where SSG-EG inverts it.
+    out_level: u16,
 }
 
 impl EnvelopeGenerator {
@@ -204,12 +212,13 @@ impl EnvelopeGenerator {
             level: 1023, // Start at silence
             counter: 0,
             key_on: false,
+            key_was_on: false,
             key_code: 0,
             rate_scaling: 0,
             ssg_eg_enable: false,
             ssg_eg_mode: 0,
             ssg_eg_inverted: false,
-            ssg_phase_reset: false,
+            out_level: 1023,
         }
     }
 
@@ -241,74 +250,35 @@ impl EnvelopeGenerator {
         (base + ks_offset as u16).min(63) as u8
     }
 
-    /// Get the envelope increment for the current counter position at given rate
-    fn get_increment(&self, effective_rate: u8) -> u8 {
-        let row = EG_RATE_SELECT[effective_rate as usize] as usize;
-        let shift = EG_RATE_SHIFT[effective_rate as usize] as u32;
-        let counter_pos = ((self.counter >> shift) & 7) as usize;
-        EG_INC[row][counter_pos]
+    /// The increment an effective rate steps the envelope by at the
+    /// envelope clock's count `count`: 0 where the rate does not step there.
+    #[inline(always)]
+    fn increment_at(rate: u8, count: u32) -> u8 {
+        if rate < 2 {
+            return 0; // Rates 0-1 never step
+        }
+        let shift = u32::from(EG_RATE_SHIFT[usize::from(rate)]);
+        if count & ((1u32 << shift) - 1) != 0 {
+            return 0;
+        }
+        EG_INC[usize::from(EG_RATE_SELECT[usize::from(rate)])][((count >> shift) & 7) as usize]
     }
 
-    /// Check if envelope should update this clock cycle
-    fn should_update(&self, effective_rate: u8) -> bool {
-        if effective_rate < 2 {
-            return false; // Rates 0-1 never update
-        }
-        let shift = EG_RATE_SHIFT[effective_rate as usize] as u32;
-        if shift == 0 {
-            return true; // Rate group updates every clock
-        }
-        // Update when the relevant counter bit toggles
-        let mask = (1u32 << shift) - 1;
-        (self.counter & mask) == 0
-    }
-
-    /// Trigger key on (start attack phase)
+    /// The key goes on: the next sample takes it, an attack where the key
+    /// was off. A key-on of an envelope already keyed on changes nothing:
+    /// the chip takes a key-on only from off.
     pub fn key_on(&mut self) {
         self.key_on = true;
-        self.state = EnvelopeState::Attack;
-        // Note: Level is NOT reset on key on in YM2612
-        // It continues from current level
-
-        // SSG-EG: a key-on starts the first cycle the right way up.
-        // Actual output inversion is determined by ssg_eg_inverted XOR attack bit.
-        if self.ssg_eg_enable {
-            self.ssg_eg_inverted = false;
-        }
     }
 
-    /// Trigger key off (start release phase)
+    /// The key goes off: the next sample takes it, a release.
     pub fn key_off(&mut self) {
         self.key_on = false;
-        if self.state != EnvelopeState::Off {
-            // With SSG-EG on, a key-off first turns an inverted level back
-            // into a plain one, and a level in the upper half goes straight to
-            // silence (the chip's behaviour; checked against Genesis Plus GX).
-            if self.ssg_eg_enable {
-                // Convert EG attenuation level if output was inverted
-                if self.is_ssg_output_inverted() {
-                    self.level = 512u16.wrapping_sub(self.level) & 0x3FF;
-                }
-                // Force max attenuation if level is in the SSG-EG upper range
-                if self.level >= 512 {
-                    self.level = 1023;
-                    self.state = EnvelopeState::Off;
-                    return;
-                }
-            }
-            self.state = EnvelopeState::Release;
-        }
-    }
-
-    /// One step of an envelope with no chip around it, a test's or a
-    /// tool's: at the count after its last, as the chip's counter runs
-    /// ([`Self::next_count`]).
-    pub fn clock(&mut self) {
-        self.clock_at(self.next_count());
     }
 
     /// The envelope clock's count after the envelope's last step, as the
-    /// chip's twelve-bit counter runs: 1 to 4095, never 0.
+    /// chip's twelve-bit counter runs: 1 to 4095, never 0. An envelope with
+    /// no chip around it, a test's or a tool's, steps at it.
     pub fn next_count(&self) -> u32 {
         if self.counter >= 4095 {
             1
@@ -317,238 +287,198 @@ impl EnvelopeGenerator {
         }
     }
 
-    /// One step at `count`, the chip's envelope clock's count.
-    pub fn clock_at(&mut self, count: u32) {
-        self.counter = count;
-
-        match self.state {
-            EnvelopeState::Attack => self.clock_attack(),
-            EnvelopeState::Decay => self.clock_decay(),
-            EnvelopeState::Sustain => self.clock_sustain(),
-            EnvelopeState::Release => self.clock_release(),
-            EnvelopeState::Off => {}
+    /// One chip sample of the envelope, in the chip's order (Nuked-OPN2's
+    /// reading of the die): SSG-EG looks at the level the last sample left
+    /// and at the key as the last sample took it; the output takes that
+    /// level, turned over where SSG-EG inverts it; then the envelope steps.
+    /// A key-on where the key was off, or SSG-EG's restart, starts the
+    /// attack (an instant one at rate 62 or 63, on any sample); a key-off
+    /// releases; on a sample where the envelopes step (`envelope_clock`,
+    /// the envelope clock's count, none on the others) the rate's increment
+    /// moves the level. With SSG-EG on the envelope goes off once its level
+    /// reaches 512, without it once the level reaches 1008; the decay ends
+    /// where the level's top six bits equal the sustain level's, checked
+    /// before the step. Returns the attenuation the output takes, and
+    /// whether the phase starts again after this sample.
+    #[inline(always)]
+    pub fn sample(&mut self, envelope_clock: Option<u32>) -> (u16, bool) {
+        if envelope_clock.is_none() && !self.ssg_eg_enable && self.key_on == self.key_was_on {
+            return (self.quiet_sample(), false);
         }
+        self.full_sample(envelope_clock)
     }
 
-    /// Attack phase - level decreases (volume increases)
-    /// Each step falls by a share of the level, so the attack is fast far
-    /// from full volume and slows as it comes near.
-    fn clock_attack(&mut self) {
-        if self.attack_rate == 0 {
-            return; // AR=0 means infinitely slow attack
+    /// The sample of most samples: no envelope step, no key change, no
+    /// SSG-EG. The output is the level, and the only moves are those a
+    /// level the last step reached makes: the attack's end, the sustain
+    /// level, the envelope going off. The whole sample
+    /// ([`Self::full_sample`]) gives the same, state and all.
+    #[inline(always)]
+    fn quiet_sample(&mut self) -> u16 {
+        let level = self.level;
+        self.out_level = level;
+        self.ssg_eg_inverted = false;
+        let state = self.state;
+        let mut next_state = match state {
+            EnvelopeState::Attack if level == 0 => EnvelopeState::Decay,
+            EnvelopeState::Decay if level >> 4 == self.sustain_level_10bit() >> 4 => {
+                EnvelopeState::Sustain
+            }
+            _ => state,
+        };
+        if !self.key_on {
+            next_state = EnvelopeState::Release;
         }
-
-        let eff_rate = self.effective_rate(self.attack_rate);
-
-        if !self.should_update(eff_rate) {
-            return;
+        let mut next_level = level;
+        if state != EnvelopeState::Attack && level & 0x3F0 == 0x3F0 {
+            next_state = EnvelopeState::Release;
+            next_level = 0x3FF;
         }
-
-        let inc = self.get_increment(eff_rate) as u32;
-        if inc == 0 {
-            return;
-        }
-
-        if eff_rate >= 62 {
-            // Maximum rate: instant attack
-            self.level = 0;
-        } else if self.level > 0 {
-            // The chip adds the level's complement times the increment, a
-            // sixteenth of it rounded down: the level falls by
-            // (level + 1) x inc / 16 rounded up (Nuked-OPN2 and ymfm agree).
-            let step = ((!i32::from(self.level)) * inc as i32) >> 4;
-            self.level = (i32::from(self.level) + step).max(0) as u16;
-        }
-
-        if self.level == 0 {
-            self.state = EnvelopeState::Decay;
-        }
+        self.level = next_level;
+        self.state = Self::settled(next_state, next_level, self.key_on);
+        level
     }
 
-    /// Decay phase - level increases to sustain level (linear in log domain)
-    /// With SSG-EG on, the envelope moves four times as fast and only while
-    /// the level is below 512.
-    fn clock_decay(&mut self) {
-        let sl_level = self.sustain_level_10bit();
-
-        if self.level >= sl_level {
-            self.state = EnvelopeState::Sustain;
-            return;
-        }
-
-        if self.decay_rate == 0 {
-            return; // D1R=0 means no decay
-        }
-
-        let eff_rate = self.effective_rate(self.decay_rate);
-
-        if !self.should_update(eff_rate) {
-            return;
-        }
-
-        let inc = self.get_increment(eff_rate) as u16;
-        if inc == 0 {
-            return;
-        }
-
+    /// The whole sample ([`Self::sample`]).
+    #[inline(always)]
+    fn full_sample(&mut self, envelope_clock: Option<u32>) -> (u16, bool) {
+        let mode = self.ssg_eg_mode;
+        let key = self.key_on;
+        // SSG-EG, on the level the last sample left and the key as it took
+        // it: at or past 512 a cycle ends: it starts again unless the mode
+        // holds, its phase starting again in the plain repeating shapes;
+        // the alternating shape turns over and the alternating shape that
+        // holds stays turned; and the two shapes that hold loud keep their
+        // level while the key is on.
+        let mut ssg_restart = false;
+        let mut ssg_phase_restart = false;
+        let mut hold_loud = false;
+        let mut direction = false;
         if self.ssg_eg_enable {
-            // SSG-EG: 4x increment, only when level < 512
-            if self.level < 512 {
-                self.level = (self.level + inc * 4).min(1023);
-            }
-        } else {
-            self.level = (self.level + inc).min(1023);
-        }
-
-        if self.level >= sl_level {
-            self.state = EnvelopeState::Sustain;
-        }
-    }
-
-    /// Sustain phase - secondary decay D2R (linear in log domain)
-    /// With SSG-EG on, the same four-times rate below 512 as the decay phase.
-    /// The SSG-EG cycle detection is handled separately in `update_ssg_eg()`.
-    fn clock_sustain(&mut self) {
-        if self.sustain_rate == 0 {
-            return; // D2R=0 means no secondary decay
-        }
-
-        let eff_rate = self.effective_rate(self.sustain_rate);
-
-        if !self.should_update(eff_rate) {
-            return;
-        }
-
-        let inc = self.get_increment(eff_rate) as u16;
-        if inc == 0 {
-            return;
-        }
-
-        if self.ssg_eg_enable {
-            // SSG-EG: 4x increment, only when level < 512
-            if self.level < 512 {
-                self.level = (self.level + inc * 4).min(1023);
-            }
-        } else {
-            self.level = (self.level + inc).min(1023);
-            if self.level >= 1023 {
-                self.state = EnvelopeState::Off;
-            }
-        }
-    }
-
-    /// Release phase - level increases to silence (linear in log domain)
-    /// With SSG-EG on, the release moves four times as fast while the level
-    /// is below 512.
-    fn clock_release(&mut self) {
-        // Hardware release rate formula: effective_rate = RR*4 + 2 + key_scaling
-        // RR is 4-bit (0-15), so max base is 15*4+2 = 62
-        let eff_rate = self.effective_rate_release();
-
-        if !self.should_update(eff_rate) {
-            return;
-        }
-
-        let inc = self.get_increment(eff_rate) as u16;
-        if inc == 0 {
-            return;
-        }
-
-        if self.ssg_eg_enable {
-            // SSG-EG: 4x increment when level < 512
-            if self.level < 512 {
-                self.level = (self.level + inc * 4).min(1023);
-            } else {
-                self.level = (self.level + inc).min(1023);
-            }
-        } else {
-            self.level = (self.level + inc).min(1023);
-        }
-
-        if self.level >= 1023 {
-            self.state = EnvelopeState::Off;
-        }
-    }
-
-    /// SSG-EG cycle detection and handling, called every sample, before the
-    /// sample is produced (checked against Genesis Plus GX).
-    ///
-    /// SSG-EG mode bits (when enabled via bit 3):
-    ///   E AtAlH  (bit3=Enable, bit2=Attack, bit1=Alternate, bit0=Hold)
-    ///   1 0 0 0  \\\\
-    ///   1 0 0 1  \___
-    ///   1 0 1 0  \/\/
-    ///   1 0 1 1  \---
-    ///   1 1 0 0  ////
-    ///   1 1 0 1  /---
-    ///   1 1 1 0  /\/\
-    ///   1 1 1 1  /___
-    ///
-    /// Sets `ssg_phase_reset` when the phase generator should be reset (the operator
-    /// resets the phase and clears the flag).
-    pub fn update_ssg_eg(&mut self) {
-        if !self.ssg_eg_enable {
-            return;
-        }
-        // Only process in non-release, non-off states when level reached SSG threshold
-        if self.level < 512
-            || self.state == EnvelopeState::Release
-            || self.state == EnvelopeState::Off
-        {
-            return;
-        }
-
-        // The envelope reached the top of an SSG-EG cycle (level 512 or
-        // more, before release).
-        if self.ssg_eg_hold() {
-            // Hold mode
-            if self.ssg_eg_alternate() {
-                // Hold after an alternate cycle: stay upside down.
-                self.ssg_eg_inverted = true;
-            }
-            // Force max attenuation if not inverted output and not in attack
-            if self.state != EnvelopeState::Attack && !self.is_ssg_output_inverted() {
-                self.level = 1023;
-            }
-        } else {
-            // Loop mode
-            if self.ssg_eg_alternate() {
-                // Alternate: each cycle runs the other way up.
-                self.ssg_eg_inverted = !self.ssg_eg_inverted;
-            } else {
-                // Reset phase generator (non-alternate only)
-                self.ssg_phase_reset = true;
-            }
-
-            // Restart envelope (same as key-on logic)
-            if self.state != EnvelopeState::Attack {
-                let ar_eff = self.effective_rate(self.attack_rate);
-                if ar_eff >= 62 {
-                    // Instant attack: set to min attenuation immediately
-                    self.level = 0;
-                    let sl = self.sustain_level_10bit();
-                    self.state = if sl == 0 {
-                        EnvelopeState::Sustain
-                    } else {
-                        EnvelopeState::Decay
-                    };
-                } else if self.level == 0 {
-                    let sl = self.sustain_level_10bit();
-                    self.state = if sl == 0 {
-                        EnvelopeState::Sustain
-                    } else {
-                        EnvelopeState::Decay
-                    };
-                } else {
-                    self.state = EnvelopeState::Attack;
+            direction = self.ssg_eg_inverted;
+            if self.level & 0x200 != 0 {
+                ssg_phase_restart = mode & 0x03 == 0x00;
+                ssg_restart = mode & 0x01 == 0;
+                match mode & 0x03 {
+                    0x02 => direction = !direction,
+                    0x03 => direction = true,
+                    _ => {}
                 }
             }
+            hold_loud = key && matches!(mode & 0x07, 0x03 | 0x05);
+            direction &= self.key_was_on;
+        }
+        self.ssg_eg_inverted = direction;
+        let inverted = (direction ^ (self.ssg_eg_enable && mode & 0x04 != 0)) && self.key_was_on;
+
+        // The output: the level the last sample left.
+        let mut level = self.level;
+        let turned = 512u16.wrapping_sub(level) & 0x3FF;
+        self.out_level = if inverted { turned } else { level };
+
+        // The step. A key-off first makes the turned level the real one.
+        let key_on_event = (key && !self.key_was_on) || (self.key_was_on && ssg_restart);
+        if self.key_was_on && !key && inverted {
+            level = turned;
+        }
+        let off = if self.ssg_eg_enable {
+            level & 0x200 != 0
+        } else {
+            level & 0x3F0 == 0x3F0
+        };
+        let state = self.state;
+        // The rate matters to a key-on's instant attack and to a step.
+        let rate = if key_on_event {
+            self.effective_rate(self.attack_rate)
+        } else if envelope_clock.is_some() {
+            match state {
+                EnvelopeState::Attack => self.effective_rate(self.attack_rate),
+                EnvelopeState::Decay => self.effective_rate(self.decay_rate),
+                EnvelopeState::Sustain => self.effective_rate(self.sustain_rate),
+                EnvelopeState::Release | EnvelopeState::Off => self.effective_rate_release(),
+            }
+        } else {
+            0
+        };
+        let instant = rate >= 62;
+        let amount = match envelope_clock {
+            Some(count) => {
+                self.counter = count;
+                i32::from(Self::increment_at(rate, count))
+            }
+            None => 0,
+        };
+        // The attack adds the level's complement times the increment, a
+        // sixteenth of it rounded down: the level falls by
+        // (level + 1) x inc / 16 rounded up (Nuked-OPN2 and ymfm agree).
+        let attack_step = |level: u16| ((!i32::from(level)) * amount) >> 4;
+        // With SSG-EG a decay, a sustain and a release move four times as
+        // fast.
+        let times = if self.ssg_eg_enable { 4 } else { 1 };
+        let mut next_state = state;
+        let mut next_level = level;
+        let mut step = 0;
+        if key_on_event {
+            next_state = EnvelopeState::Attack;
+            if instant {
+                next_level = 0;
+            } else if state == EnvelopeState::Attack && level != 0 && amount != 0 && key {
+                step = attack_step(level);
+            }
+        } else {
+            match state {
+                EnvelopeState::Attack => {
+                    if level == 0 {
+                        next_state = EnvelopeState::Decay;
+                    } else if amount != 0 && !instant && key {
+                        step = attack_step(level);
+                    }
+                }
+                EnvelopeState::Decay => {
+                    if level >> 4 == self.sustain_level_10bit() >> 4 {
+                        next_state = EnvelopeState::Sustain;
+                    } else if !off {
+                        step = amount * times;
+                    }
+                }
+                EnvelopeState::Sustain | EnvelopeState::Release | EnvelopeState::Off => {
+                    if !off {
+                        step = amount * times;
+                    }
+                }
+            }
+            if !key {
+                next_state = EnvelopeState::Release;
+            }
+        }
+        // Off once the level reaches the end of its range: not at a
+        // key-on, in the attack, or while a shape holds loud.
+        if !key_on_event && !hold_loud && state != EnvelopeState::Attack && off {
+            next_state = EnvelopeState::Release;
+            next_level = 0x3FF;
+        }
+        next_level = ((i32::from(next_level) + step) & 0x3FF) as u16;
+        let phase_restart = (key && !self.key_was_on) || ssg_phase_restart;
+        self.key_was_on = key;
+        self.level = next_level;
+        self.state = Self::settled(next_state, next_level, key);
+        (self.out_level, phase_restart)
+    }
+
+    /// The state a sample leaves: a release that has reached silence with
+    /// the key off is off.
+    #[inline(always)]
+    fn settled(state: EnvelopeState, level: u16, key: bool) -> EnvelopeState {
+        if state == EnvelopeState::Release && level == 0x3FF && !key {
+            EnvelopeState::Off
+        } else {
+            state
         }
     }
 
-    /// Convert 4-bit sustain level to 10-bit
-    /// SL 0-14: SL * 32
-    /// SL 15: 992 (near-max attenuation)
+    /// Where the decay ends: at a level whose top six bits equal twice the
+    /// sustain level (SL 15 counting as 31), the 16 levels from SL x 32
+    /// (from 992 for SL 15).
     fn sustain_level_10bit(&self) -> u16 {
         if self.sustain_level >= 15 {
             992 // 31 * 32
@@ -557,19 +487,10 @@ impl EnvelopeGenerator {
         }
     }
 
-    /// Get current envelope level (0-1023)
-    /// When SSG-EG output is inverted (and not in release/off), the level
-    /// is mirrored around 512, within ten bits.
+    /// The attenuation the envelope gave its last output (0-1023): the
+    /// level the sample before left, turned over where SSG-EG inverted it.
     pub fn get_level(&self) -> u16 {
-        if self.ssg_eg_enable
-            && self.is_ssg_output_inverted()
-            && self.state != EnvelopeState::Release
-            && self.state != EnvelopeState::Off
-        {
-            512u16.wrapping_sub(self.level) & 0x3FF
-        } else {
-            self.level
-        }
+        self.out_level
     }
 
     /// Get current envelope state
@@ -579,6 +500,17 @@ impl EnvelopeGenerator {
 
     pub fn is_key_on(&self) -> bool {
         self.key_on
+    }
+
+    /// Whether the envelope has a change of its key the next sample takes.
+    pub(super) fn key_untaken(&self) -> bool {
+        self.key_on != self.key_was_on
+    }
+
+    /// Make the key as the last sample took it differ from the key, or
+    /// not (a savestate's extension, after [`Self::from_savestate`]).
+    pub(super) fn set_key_untaken(&mut self, untaken: bool) {
+        self.key_was_on = self.key_on != untaken;
     }
 
     /// Get attack rate
@@ -612,19 +544,19 @@ impl EnvelopeGenerator {
         self.level = 1023;
         self.counter = 0;
         self.key_on = false;
+        self.key_was_on = false;
         self.ssg_eg_enable = false;
         self.ssg_eg_mode = 0;
         self.ssg_eg_inverted = false;
-        self.ssg_phase_reset = false;
+        self.out_level = 1023;
     }
 
-    /// Set SSG-EG mode (register 0x90-0x9F)
+    /// Set SSG-EG mode (register 0x90-0x9F). The direction it runs in is
+    /// the envelope's, kept as it is: the chip's samples clear it while
+    /// SSG-EG is off.
     pub fn set_ssg_eg(&mut self, value: u8) {
         self.ssg_eg_mode = value & 0x0F;
         self.ssg_eg_enable = (value & 0x08) != 0;
-        if self.ssg_eg_enable {
-            self.ssg_eg_inverted = false;
-        }
     }
 
     /// Get SSG-EG mode
@@ -635,26 +567,6 @@ impl EnvelopeGenerator {
     /// Check if SSG-EG is enabled
     pub fn is_ssg_eg_enabled(&self) -> bool {
         self.ssg_eg_enable
-    }
-
-    /// Get SSG-EG bit flags
-    /// Bit layout: E AtAlH (bit3=Enable, bit2=Attack, bit1=Alternate, bit0=Hold)
-    fn ssg_eg_attack(&self) -> bool {
-        (self.ssg_eg_mode & 0x04) != 0 // bit 2
-    }
-
-    fn ssg_eg_alternate(&self) -> bool {
-        (self.ssg_eg_mode & 0x02) != 0 // bit 1
-    }
-
-    fn ssg_eg_hold(&self) -> bool {
-        (self.ssg_eg_mode & 0x01) != 0 // bit 0
-    }
-
-    /// Check if SSG-EG output is currently inverted: the cycle's own flag,
-    /// turned over once more when the mode's attack bit is set.
-    fn is_ssg_output_inverted(&self) -> bool {
-        self.ssg_eg_inverted ^ self.ssg_eg_attack()
     }
 }
 
@@ -681,10 +593,15 @@ impl EnvelopeGenerator {
             ssg_eg_enable: self.ssg_eg_enable,
             ssg_eg_mode: self.ssg_eg_mode,
             ssg_eg_inverted: self.ssg_eg_inverted,
-            ssg_phase_reset: self.ssg_phase_reset,
+            // An older build's flag for a phase restart within its sample;
+            // a sample now returns it, so it is never up between samples.
+            ssg_phase_reset: false,
         }
     }
 
+    /// The envelope as the layout holds it. The key as the last sample
+    /// took it is the key, no change waiting, until the extension says
+    /// otherwise ([`Self::set_key_untaken`]).
     pub fn from_savestate(&mut self, s: &crate::savestate::EnvelopeState) {
         self.attack_rate = s.attack_rate;
         self.decay_rate = s.decay_rate;
@@ -701,12 +618,13 @@ impl EnvelopeGenerator {
         self.level = s.level;
         self.counter = s.counter;
         self.key_on = s.key_on;
+        self.key_was_on = s.key_on;
         self.key_code = s.key_code;
         self.rate_scaling = s.rate_scaling;
         self.ssg_eg_enable = s.ssg_eg_enable;
         self.ssg_eg_mode = s.ssg_eg_mode;
         self.ssg_eg_inverted = s.ssg_eg_inverted;
-        self.ssg_phase_reset = s.ssg_phase_reset;
+        self.out_level = s.level;
     }
 }
 
@@ -714,6 +632,15 @@ impl EnvelopeGenerator {
 mod tests {
     use super::*;
     use crate::ym2612::tables::table_checksum;
+
+    /// `samples` samples of a lone envelope, each a step of the envelope
+    /// clock at the count after its last.
+    fn run(eg: &mut EnvelopeGenerator, samples: usize) {
+        for _ in 0..samples {
+            let count = eg.next_count();
+            eg.sample(Some(count));
+        }
+    }
 
     #[test]
     fn eg_inc_is_unpacked_entry_for_entry() {
@@ -748,16 +675,10 @@ mod tests {
     /// count of the envelope clock.
     #[test]
     fn a_rate_below_48_steps_on_the_chip_s_schedule() {
-        let mut eg = EnvelopeGenerator::new();
         for rate in 0..48 {
             for count in 1..4096 {
-                eg.counter = count;
-                let step = match eg.should_update(rate) {
-                    true => eg.get_increment(rate),
-                    false => 0,
-                };
                 assert_eq!(
-                    step,
+                    EnvelopeGenerator::increment_at(rate, count),
                     chip_step(rate, count),
                     "rate {rate}, count {count:#05x}"
                 );
@@ -780,16 +701,13 @@ mod tests {
         eg.sustain_level = 15;
         eg.release_rate = 7;
         eg.key_on();
-        eg.clock();
+        // The key-on's instant attack, then the attack's end at level 0.
+        run(&mut eg, 2);
         assert_eq!((eg.state, eg.level), (EnvelopeState::Decay, 0));
-        for _ in 0..8192 {
-            eg.clock();
-        }
+        run(&mut eg, 8192);
         assert_eq!(eg.level, 64);
         eg.key_off();
-        for _ in 0..2048 {
-            eg.clock();
-        }
+        run(&mut eg, 2048);
         assert_eq!(eg.level, 64 + 96);
     }
 
@@ -803,9 +721,11 @@ mod tests {
             for level in 1..1024u16 {
                 let mut eg = EnvelopeGenerator::new();
                 eg.attack_rate = attack_rate;
+                eg.key_on = true;
+                eg.key_was_on = true;
                 eg.state = EnvelopeState::Attack;
                 eg.level = level;
-                eg.clock_at(1);
+                eg.sample(Some(1));
                 let fall = ((u32::from(level) + 1) * increment).div_ceil(16);
                 assert_eq!(
                     u32::from(eg.level),
@@ -826,13 +746,147 @@ mod tests {
         eg.decay_rate = 10;
         eg.sustain_level = 15;
         eg.key_on();
-        eg.clock_at(100);
-        assert_eq!((eg.state, eg.level), (EnvelopeState::Decay, 0));
+        eg.sample(Some(100));
+        assert_eq!((eg.state, eg.level), (EnvelopeState::Attack, 0));
+        eg.key_off();
         eg.key_on();
         assert_eq!(eg.counter, 100);
         assert_eq!(eg.next_count(), 101);
-        eg.clock_at(4095);
+        eg.sample(Some(4095));
         assert_eq!(eg.next_count(), 1, "the count skips 0 as it wraps");
+    }
+
+    /// A key-on is taken at the next sample, and only from off: a key-on of
+    /// an envelope already keyed on changes nothing, its decay going on.
+    #[test]
+    fn a_key_on_is_taken_at_the_next_sample_and_only_from_off() {
+        let mut eg = EnvelopeGenerator::new();
+        eg.attack_rate = 31;
+        eg.decay_rate = 20;
+        eg.sustain_level = 15;
+        eg.key_on();
+        assert_eq!(eg.state, EnvelopeState::Off, "not before the sample");
+        run(&mut eg, 1);
+        assert_eq!(eg.state, EnvelopeState::Attack);
+        run(&mut eg, 400);
+        let (state, level) = (eg.state, eg.level);
+        assert_eq!(state, EnvelopeState::Decay);
+        assert!(level > 0);
+        eg.key_on();
+        run(&mut eg, 1);
+        assert_eq!(eg.state, EnvelopeState::Decay, "no attack again");
+        assert!(eg.level >= level, "the decay goes on");
+    }
+
+    /// The instant attack (rate 62 or 63) comes at the key-on itself, on
+    /// any sample, an envelope step or not; the output of that sample is
+    /// still the level the last one left.
+    #[test]
+    fn the_instant_attack_comes_at_the_key_on_itself() {
+        let mut eg = EnvelopeGenerator::new();
+        eg.attack_rate = 31;
+        eg.key_on();
+        let (output, restart) = eg.sample(None);
+        assert_eq!((output, restart), (1023, true));
+        assert_eq!((eg.state, eg.level), (EnvelopeState::Attack, 0));
+        assert_eq!(eg.sample(None), (0, false));
+        assert_eq!(eg.state, EnvelopeState::Decay);
+    }
+
+    /// Without SSG-EG the envelope goes off once its level reaches 1008,
+    /// past the attack: at 1007 the release goes on.
+    #[test]
+    fn without_ssg_eg_the_envelope_goes_off_at_1008() {
+        let releasing = |level: u16| {
+            let mut eg = EnvelopeGenerator::new();
+            eg.state = EnvelopeState::Release;
+            eg.level = level;
+            eg.sample(None);
+            (eg.state, eg.level)
+        };
+        assert_eq!(releasing(1007), (EnvelopeState::Release, 1007));
+        assert_eq!(releasing(1008), (EnvelopeState::Off, 1023));
+    }
+
+    /// With SSG-EG the envelope goes off once its level reaches 512, the
+    /// end of the SSG-EG range: no tail on to 1023.
+    #[test]
+    fn with_ssg_eg_the_envelope_goes_off_at_512() {
+        let releasing = |level: u16| {
+            let mut eg = EnvelopeGenerator::new();
+            eg.set_ssg_eg(0x08);
+            eg.state = EnvelopeState::Release;
+            eg.level = level;
+            eg.sample(None);
+            (eg.state, eg.level)
+        };
+        assert_eq!(releasing(511), (EnvelopeState::Release, 511));
+        assert_eq!(releasing(512), (EnvelopeState::Off, 1023));
+    }
+
+    /// The decay ends where the level's top six bits equal twice the
+    /// sustain level, checked before the step: a level the step has moved
+    /// past that window decays on (SSG-EG's fourfold steps at a decay rate
+    /// of 56 or more step over it).
+    #[test]
+    fn the_decay_ends_in_the_sustain_level_s_window() {
+        let decaying = |level: u16| {
+            let mut eg = EnvelopeGenerator::new();
+            eg.decay_rate = 31;
+            eg.sustain_level = 8;
+            eg.key_on = true;
+            eg.key_was_on = true;
+            eg.state = EnvelopeState::Decay;
+            eg.level = level;
+            eg.sample(Some(1));
+            (eg.state, eg.level)
+        };
+        assert_eq!(decaying(250), (EnvelopeState::Decay, 258));
+        assert_eq!(decaying(258), (EnvelopeState::Sustain, 258));
+        assert_eq!(decaying(271), (EnvelopeState::Sustain, 271));
+        assert_eq!(decaying(272), (EnvelopeState::Decay, 280));
+    }
+
+    /// The short path gives what the whole sample gives, state and all.
+    #[test]
+    fn the_quiet_sample_is_the_whole_sample() {
+        for state in [
+            EnvelopeState::Attack,
+            EnvelopeState::Decay,
+            EnvelopeState::Sustain,
+            EnvelopeState::Release,
+            EnvelopeState::Off,
+        ] {
+            for key in [false, true] {
+                for level in [0, 1, 255, 256, 271, 1007, 1008, 1023] {
+                    let mut eg = EnvelopeGenerator::new();
+                    eg.sustain_level = 8;
+                    eg.state = state;
+                    eg.level = level;
+                    eg.key_on = key;
+                    eg.key_was_on = key;
+                    let mut whole = EnvelopeGenerator::new();
+                    whole.sustain_level = 8;
+                    whole.state = state;
+                    whole.level = level;
+                    whole.key_on = key;
+                    whole.key_was_on = key;
+                    let quiet = eg.sample(None);
+                    let full = whole.full_sample(None);
+                    assert_eq!(quiet, full, "{state:?}, key {key}, level {level}");
+                    assert_eq!(
+                        (eg.state, eg.level, eg.key_was_on, eg.ssg_eg_inverted),
+                        (
+                            whole.state,
+                            whole.level,
+                            whole.key_was_on,
+                            whole.ssg_eg_inverted
+                        ),
+                        "{state:?}, key {key}, level {level}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -848,9 +902,11 @@ mod tests {
     fn test_key_on_triggers_attack() {
         let mut eg = EnvelopeGenerator::new();
         eg.key_on();
-
-        assert_eq!(eg.state, EnvelopeState::Attack);
         assert!(eg.is_key_on());
+
+        // The next sample takes the key.
+        run(&mut eg, 1);
+        assert_eq!(eg.state, EnvelopeState::Attack);
     }
 
     #[test]
@@ -863,7 +919,7 @@ mod tests {
 
         // Clock until attack completes
         for _ in 0..100000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Attack {
                 break;
             }
@@ -886,27 +942,20 @@ mod tests {
 
     #[test]
     fn test_attack_rate_affects_speed() {
-        // Fast attack
-        let mut eg_fast = EnvelopeGenerator::new();
-        eg_fast.attack_rate = 31;
-        eg_fast.key_on();
-
-        let mut clocks_fast = 0;
-        while eg_fast.state == EnvelopeState::Attack && clocks_fast < 100000 {
-            eg_fast.clock();
-            clocks_fast += 1;
-        }
-
-        // Slow attack
-        let mut eg_slow = EnvelopeGenerator::new();
-        eg_slow.attack_rate = 10;
-        eg_slow.key_on();
-
-        let mut clocks_slow = 0;
-        while eg_slow.state == EnvelopeState::Attack && clocks_slow < 1000000 {
-            eg_slow.clock();
-            clocks_slow += 1;
-        }
+        // The clocks from the key-on to the attack's end.
+        let attack_clocks = |attack_rate: u8| {
+            let mut eg = EnvelopeGenerator::new();
+            eg.attack_rate = attack_rate;
+            eg.key_on();
+            let mut clocks = 0;
+            while eg.state != EnvelopeState::Decay && clocks < 1_000_000 {
+                run(&mut eg, 1);
+                clocks += 1;
+            }
+            clocks
+        };
+        let clocks_fast = attack_clocks(31);
+        let clocks_slow = attack_clocks(10);
 
         println!(
             "Fast attack: {} clocks, Slow attack: {} clocks",
@@ -932,7 +981,7 @@ mod tests {
 
         // Complete attack
         for _ in 0..100000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Attack {
                 break;
             }
@@ -942,7 +991,7 @@ mod tests {
 
         // Clock through decay
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Decay {
                 break;
             }
@@ -974,7 +1023,7 @@ mod tests {
         eg_low.key_on();
 
         for _ in 0..500000 {
-            eg_low.clock();
+            run(&mut eg_low, 1);
             if eg_low.state == EnvelopeState::Sustain {
                 break;
             }
@@ -989,7 +1038,7 @@ mod tests {
         eg_high.key_on();
 
         for _ in 0..500000 {
-            eg_high.clock();
+            run(&mut eg_high, 1);
             if eg_high.state == EnvelopeState::Sustain {
                 break;
             }
@@ -1015,7 +1064,7 @@ mod tests {
         eg.key_on();
 
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state == EnvelopeState::Sustain {
                 break;
             }
@@ -1023,9 +1072,7 @@ mod tests {
 
         let level_start = eg.level;
 
-        for _ in 0..500000 {
-            eg.clock();
-        }
+        run(&mut eg, 500000);
 
         assert!(
             eg.level > level_start,
@@ -1043,7 +1090,7 @@ mod tests {
         eg.key_on();
 
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state == EnvelopeState::Sustain {
                 break;
             }
@@ -1051,9 +1098,7 @@ mod tests {
 
         let level_sustain = eg.level;
 
-        for _ in 0..10000 {
-            eg.clock();
-        }
+        run(&mut eg, 10000);
 
         assert_eq!(
             eg.level, level_sustain,
@@ -1070,20 +1115,22 @@ mod tests {
 
         // Complete attack
         for _ in 0..100000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Attack {
                 break;
             }
         }
 
+        // The next sample takes the key-off.
         eg.key_off();
-        assert_eq!(eg.state, EnvelopeState::Release);
         assert!(!eg.is_key_on());
+        run(&mut eg, 1);
+        assert_eq!(eg.state, EnvelopeState::Release);
 
         let level_start = eg.level;
 
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state == EnvelopeState::Off {
                 break;
             }
@@ -1096,39 +1143,23 @@ mod tests {
 
     #[test]
     fn test_release_rate_affects_speed() {
-        // Fast release
-        let mut eg_fast = EnvelopeGenerator::new();
-        eg_fast.attack_rate = 31;
-        eg_fast.release_rate = 15;
-        eg_fast.key_on();
-
-        for _ in 0..10000 {
-            eg_fast.clock();
-        }
-        eg_fast.key_off();
-
-        let mut clocks_fast = 0;
-        while eg_fast.state == EnvelopeState::Release && clocks_fast < 500000 {
-            eg_fast.clock();
-            clocks_fast += 1;
-        }
-
-        // Slow release
-        let mut eg_slow = EnvelopeGenerator::new();
-        eg_slow.attack_rate = 31;
-        eg_slow.release_rate = 5;
-        eg_slow.key_on();
-
-        for _ in 0..10000 {
-            eg_slow.clock();
-        }
-        eg_slow.key_off();
-
-        let mut clocks_slow = 0;
-        while eg_slow.state == EnvelopeState::Release && clocks_slow < 5000000 {
-            eg_slow.clock();
-            clocks_slow += 1;
-        }
+        // The clocks from the key-off to silence.
+        let release_clocks = |release_rate: u8| {
+            let mut eg = EnvelopeGenerator::new();
+            eg.attack_rate = 31;
+            eg.release_rate = release_rate;
+            eg.key_on();
+            run(&mut eg, 10000);
+            eg.key_off();
+            let mut clocks = 0;
+            while eg.state != EnvelopeState::Off && clocks < 5_000_000 {
+                run(&mut eg, 1);
+                clocks += 1;
+            }
+            clocks
+        };
+        let clocks_fast = release_clocks(15);
+        let clocks_slow = release_clocks(5);
 
         println!(
             "Fast release: {} clocks, Slow release: {} clocks",
@@ -1154,13 +1185,14 @@ mod tests {
 
         assert_eq!(eg.state, EnvelopeState::Off);
 
-        // Key on -> Attack
+        // Key on -> Attack, at the next sample
         eg.key_on();
+        run(&mut eg, 1);
         assert_eq!(eg.state, EnvelopeState::Attack);
 
         // Complete attack -> Decay
         for _ in 0..100000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Attack {
                 break;
             }
@@ -1169,7 +1201,7 @@ mod tests {
 
         // Complete decay -> Sustain
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state != EnvelopeState::Decay {
                 break;
             }
@@ -1181,18 +1213,17 @@ mod tests {
         );
 
         // Stay in sustain for a while
-        for _ in 0..10000 {
-            eg.clock();
-        }
+        run(&mut eg, 10000);
         assert_eq!(eg.state, EnvelopeState::Sustain);
 
-        // Key off -> Release
+        // Key off -> Release, at the next sample
         eg.key_off();
+        run(&mut eg, 1);
         assert_eq!(eg.state, EnvelopeState::Release);
 
         // Complete release -> Off
         for _ in 0..500000 {
-            eg.clock();
+            run(&mut eg, 1);
             if eg.state == EnvelopeState::Off {
                 break;
             }
@@ -1207,12 +1238,12 @@ mod tests {
         eg.release_rate = 15;
         eg.key_on();
 
-        for _ in 0..100 {
-            eg.clock();
-        }
+        run(&mut eg, 100);
         assert_eq!(eg.state, EnvelopeState::Attack);
 
+        // The next sample takes the key-off.
         eg.key_off();
+        run(&mut eg, 1);
         assert_eq!(eg.state, EnvelopeState::Release);
     }
 
@@ -1222,9 +1253,7 @@ mod tests {
         eg.attack_rate = 31;
         eg.key_on();
 
-        for _ in 0..100 {
-            eg.clock();
-        }
+        run(&mut eg, 100);
 
         eg.reset();
 
@@ -1244,7 +1273,7 @@ mod tests {
         eg.key_on();
 
         for _ in 0..1000000 {
-            eg.clock();
+            run(&mut eg, 1);
             assert!(eg.level <= 1023, "Level should not exceed 1023");
             if eg.state == EnvelopeState::Off {
                 break;

@@ -167,6 +167,7 @@ impl GenesisEmulator {
             z80_lead: self.line.z80_clock.lead(),
             psg_output: self.bus.psg().frame_output(),
             ym2612_output: self.bus.ym2612().frame_output(),
+            ym2612_internals: self.bus.ym2612().internals(),
         }
     }
 
@@ -234,6 +235,9 @@ impl GenesisEmulator {
             .vdp_mut()
             .restore_extension(extension.vdp, line_end);
         self.bus.ym2612_mut().restore_extension(extension.ym2612);
+        self.bus
+            .ym2612_mut()
+            .restore_internals(&extension.ym2612_internals);
         self.bus
             .ym2612_mut()
             .restore_frame_output(&extension.ym2612_output);

@@ -74,6 +74,14 @@ pub struct Operator {
     // ===== Clock =====
     /// Chip clock frequency (typically 7,670,454 Hz for Genesis)
     clock_freq: u32,
+
+    /// Slot 1's key from a `$28` write, which its envelope takes a sample
+    /// after the other three slots take theirs (each slot latches the key
+    /// at its own cycle of the chip's loop, and slot 1's latch comes before
+    /// the write reaches the key in that cycle: Nuked-OPN2's reading of the
+    /// die). None when no key waits. Machine state: a savestate's extension
+    /// holds whether one waits.
+    pending_key: Option<bool>,
 }
 
 impl Operator {
@@ -98,6 +106,7 @@ impl Operator {
             envelope: EnvelopeGenerator::new(),
             output: 0,
             clock_freq,
+            pending_key: None,
         }
     }
 
@@ -206,8 +215,8 @@ impl Operator {
     }
 
     /// Clock with AM modulation applied, the envelope stepping at the count
-    /// after its last ([`EnvelopeGenerator::clock`]): an operator with no
-    /// chip around it.
+    /// after its last ([`EnvelopeGenerator::next_count`]): an operator with
+    /// no chip around it.
     pub fn clock_with_am(&mut self, modulation: i16, am_attenuation: u16) -> i16 {
         let count = self.envelope.next_count();
         self.clock_full(modulation, am_attenuation, None, Some(count))
@@ -219,9 +228,9 @@ impl Operator {
     /// while the phase and the output run every sample: `envelope_clock` is
     /// the envelope clock's count on a sample where the envelopes step,
     /// every operator of the chip at the same count, and none on the
-    /// others, where the envelope holds. `vibrato` is the LFO's offset to
-    /// the F-number for this sample, none while the channel's PMS is 0 (the
-    /// step is then the one the registers gave).
+    /// others. `vibrato` is the LFO's offset to the F-number for this
+    /// sample, none while the channel's PMS is 0 (the step is then the one
+    /// the registers gave).
     pub fn clock_full(
         &mut self,
         modulation: i16,
@@ -229,30 +238,41 @@ impl Operator {
         vibrato: Option<i32>,
         envelope_clock: Option<u32>,
     ) -> i16 {
-        if let Some(count) = envelope_clock {
-            self.envelope.clock_at(count);
-        }
+        // The envelope's sample: the output takes the level the last
+        // sample left, then the envelope steps.
+        let (envelope_level, restart) = self.envelope.sample(envelope_clock);
 
-        // SSG-EG cycle detection runs every sample
-        // (before the sample is produced)
-        self.envelope.update_ssg_eg();
-        if self.envelope.ssg_phase_reset {
-            self.phase = 0;
-            self.envelope.ssg_phase_reset = false;
-        }
-
-        // Advance the phase, by the step the vibrato moves while it runs
+        // The phase's step, which the vibrato moves while it runs
         let increment = match vibrato {
             None => self.phase_increment,
             Some(offset) => self.vibrato_increment(offset),
         };
-        self.phase = self.phase.wrapping_add(increment);
 
         // Get envelope attenuation level (0-1023) + AM
-        let env_level = (self.envelope.get_level() + am_attenuation).min(1023);
+        let env_level = (envelope_level + am_attenuation).min(1023);
 
-        // Compute output through hardware-accurate pipeline
+        // The output takes the phase as the sample found it and the phase
+        // steps after it, as the chip orders them (Nuked-OPN2 reads an
+        // operator's phase before it steps it): a note's first output is
+        // taken at phase 0.
         self.output = compute_operator_output(self.phase, modulation, env_level, self.total_level);
+        self.phase = self.phase.wrapping_add(increment);
+
+        // A key-on, or SSG-EG's restart of its plain repeating shapes,
+        // starts the phase again after this sample, its step masked.
+        if restart {
+            self.phase = 0;
+        }
+
+        // Slot 1's key from a `$28` write reaches its envelope now, for the
+        // next sample.
+        if let Some(key) = self.pending_key.take() {
+            if key {
+                self.envelope.key_on();
+            } else {
+                self.envelope.key_off();
+            }
+        }
 
         self.output
     }
@@ -262,27 +282,43 @@ impl Operator {
         self.output
     }
 
-    /// Reset operator state
+    /// Reset operator state; a key slot 1 had still to take is dropped.
     pub fn reset(&mut self) {
         self.phase = 0;
         self.output = 0;
+        self.pending_key = None;
         self.envelope.reset();
     }
 
-    /// Trigger key on (start envelope attack); a key-on of an operator that
-    /// is not already keyed on also restarts the phase generator.
+    /// Key the operator on: the envelope takes the key at the next sample,
+    /// only from off (a key-on of an operator already keyed on changes
+    /// nothing), and the phase starts again after that sample.
     pub fn key_on(&mut self) {
-        // The phase restarts only for an operator not already keyed on; the
-        // envelope restarts its attack either way
-        if !self.envelope.is_key_on() {
-            self.phase = 0; // Reset phase generator (hardware behavior)
-        }
         self.envelope.key_on();
     }
 
-    /// Trigger key off (start envelope release)
+    /// Key the operator off: the envelope takes the key at the next sample.
     pub fn key_off(&mut self) {
         self.envelope.key_off();
+    }
+
+    /// Slot 1's key from a `$28` write: its envelope takes it a sample
+    /// after the other slots take theirs ([`Self::key_on`]).
+    pub fn key_late(&mut self, on: bool) {
+        self.pending_key = Some(on);
+    }
+
+    /// Whether a key from a `$28` write waits that would change the key
+    /// the envelope holds (a savestate's extension).
+    pub(super) fn late_key_pending(&self) -> bool {
+        self.pending_key
+            .is_some_and(|key| key != self.envelope.is_key_on())
+    }
+
+    /// Make a key wait that changes the key the envelope holds, or none (a
+    /// savestate's extension, after [`Self::from_savestate`]).
+    pub(super) fn set_late_key_pending(&mut self, pending: bool) {
+        self.pending_key = pending.then(|| !self.envelope.is_key_on());
     }
 
     /// Get mutable reference to envelope for configuration
@@ -389,9 +425,11 @@ impl Operator {
         self.key_code
     }
 
-    /// Check if operator is keyed on
+    /// Whether the operator is keyed on as the registers key it: a key slot
+    /// 1 has still to take counts.
     pub fn is_key_on(&self) -> bool {
-        self.envelope.is_key_on()
+        self.pending_key
+            .unwrap_or_else(|| self.envelope.is_key_on())
     }
 
     /// Get frequency number
@@ -478,6 +516,7 @@ impl Operator {
 mod tests {
     use super::*;
     use crate::ym2612::tables::compute_lfo_pm_offset;
+    use crate::ym2612::EnvelopeState;
 
     /// The vibrato's depth at its peak, the LFO's step 7, is the chip
     /// manual's for each PMS, in shares of a halftone: 3.4, 6.7, 10, 14,
@@ -523,6 +562,54 @@ mod tests {
         let phase = op.phase;
         op.clock_full(0, 0, None, Some(1));
         assert_eq!(op.phase.wrapping_sub(phase), step);
+    }
+
+    /// A note's first output is taken at phase 0: the sample that takes the
+    /// key-on gives the level the sample before left (silence here), and
+    /// the phase starts again after it, its step masked; the next sample's
+    /// output is at phase 0, the one after at one step.
+    #[test]
+    fn a_note_s_first_output_is_taken_at_phase_0() {
+        let mut op = Operator::new(7_670_454);
+        op.set_frequency(0x269, 4, 1);
+        op.total_level = 0;
+        op.envelope_mut().attack_rate = 31;
+        let step = op.phase_increment();
+        for _ in 0..5 {
+            op.clock_full(0, 0, None, None);
+        }
+        op.key_on();
+        assert_eq!(op.clock_full(0, 0, None, None), 0, "the level before");
+        assert_eq!(op.phase, 0, "the phase starts again");
+        let first = op.clock_full(0, 0, None, None);
+        assert_eq!(first, compute_operator_output(0, 0, 0, 0));
+        assert_eq!(op.phase, step);
+        assert_eq!(
+            op.clock_full(0, 0, None, None),
+            compute_operator_output(step, 0, 0, 0)
+        );
+    }
+
+    /// Slot 1's key waits a sample: the operator reads keyed at once (the
+    /// registers' key), its envelope after the next sample; a reset drops
+    /// the key.
+    #[test]
+    fn a_late_key_reaches_the_envelope_after_the_next_sample() {
+        let mut op = Operator::new(7_670_454);
+        op.key_late(true);
+        assert!(op.is_key_on());
+        assert!(!op.envelope().is_key_on());
+        assert!(op.late_key_pending());
+        op.clock_full(0, 0, None, None);
+        assert!(op.envelope().is_key_on());
+        assert!(!op.late_key_pending());
+        assert_eq!(op.envelope().get_state(), EnvelopeState::Off);
+        op.clock_full(0, 0, None, None);
+        assert_eq!(op.envelope().get_state(), EnvelopeState::Attack);
+        op.key_late(false);
+        op.reset();
+        assert!(!op.is_key_on());
+        assert!(!op.late_key_pending());
     }
 
     /// A load works the key code out again from the block and the F-number:

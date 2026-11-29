@@ -3,13 +3,15 @@
 //! through, with what the machine holds within a frame: the samples the
 //! sound chips made so far, where the beam stands, the sprite list read for
 //! the frame, a Z80 bus request waiting for its grant, the vertical
-//! interrupt held off, the first frame after a reset. Each test saves where
-//! the machine holds one of them, loads the state into another machine, and
-//! holds the two to the machine that never stopped.
+//! interrupt held off, the first frame after a reset, the keys the YM2612
+//! has still to take. Each test saves where the machine holds one of them,
+//! loads the state into another machine, and holds the two to the machine
+//! that never stopped.
 
-use retro_core::savestate::RomCheck;
+use retro_core::savestate::{RomCheck, SavestatePayload};
 use retro_core::{Breakpoint, BreakpointType, DebuggerCore, EmulatorCore, ExecutionMode};
 use sg1_core::debugger::genesis_events;
+use sg1_core::savestate::{SystemSaveState, Ym2612Internals};
 use sg1_core::GenesisEmulator;
 
 fn put_words(rom: &mut [u8], at: usize, words: &[u16]) {
@@ -678,4 +680,95 @@ fn a_save_in_the_first_frame_keeps_its_blank_without_an_interrupt() {
         2,
         "no interrupt in the first frame"
     );
+}
+
+/// The 68000 gives channel 1 a note it can hear (algorithm 7, every
+/// slot's total level 0, block 4), keys its four slots on once, and loops.
+fn key_program() -> Vec<u8> {
+    cartridge(
+        b"YM2612 KEYS             ",
+        &[
+            0x46FC, 0x2700, // $200 MOVE.W #$2700,SR
+            0x33FC, 0x0100, 0x00A1, 0x1100, // $204 MOVE.W #$0100,$A11100: the Z80's bus
+            0x33FC, 0x0100, 0x00A1, 0x1200, // $20C MOVE.W #$0100,$A11200: Z80 out of reset
+            0x0839, 0x0000, 0x00A1, 0x1100, // $214 wait: BTST #0,$A11100
+            0x66F6, // $21C BNE.S wait
+            0x4BF9, 0x00A0, 0x4000, // $21E LEA $A04000,A5
+            0x1ABC, 0x00B0, // $224 MOVE.B #$B0,(A5)
+            0x1B7C, 0x0007, 0x0001, // $228 MOVE.B #$07,1(A5): algorithm 7
+            0x1ABC, 0x0040, // $22E MOVE.B #$40,(A5)
+            0x1B7C, 0x0000, 0x0001, // $232 MOVE.B #$00,1(A5): slot 1's total level 0
+            0x1ABC, 0x0044, // $238 MOVE.B #$44,(A5)
+            0x1B7C, 0x0000, 0x0001, // $23C MOVE.B #$00,1(A5): slot 3's
+            0x1ABC, 0x0048, // $242 MOVE.B #$48,(A5)
+            0x1B7C, 0x0000, 0x0001, // $246 MOVE.B #$00,1(A5): slot 2's
+            0x1ABC, 0x004C, // $24C MOVE.B #$4C,(A5)
+            0x1B7C, 0x0000, 0x0001, // $250 MOVE.B #$00,1(A5): slot 4's
+            0x1ABC, 0x00A4, // $256 MOVE.B #$A4,(A5)
+            0x1B7C, 0x0022, 0x0001, // $25A MOVE.B #$22,1(A5): block 4
+            0x1ABC, 0x00A0, // $260 MOVE.B #$A0,(A5)
+            0x1B7C, 0x0069, 0x0001, // $264 MOVE.B #$69,1(A5): F-number $269
+            0x1ABC, 0x0028, // $26A MOVE.B #$28,(A5): the keys
+            0x1B7C, 0x00F0, 0x0001, // $26E MOVE.B #$F0,1(A5): channel 1's four on
+            0x5281, // $274 loop: ADDQ.L #1,D1: the stop
+            0x60FC, // $276 BRA.S loop
+        ],
+    )
+}
+
+/// Stopped right after a `$28` write, before the YM2612's next sample has
+/// taken it: the state holds the keys still to be taken, slots 2 to 4's by
+/// their envelopes and slot 1's, which latches its key a sample later. The
+/// machine that loads it goes on as the one that saved; one that loads it
+/// without them never sounds the note.
+#[test]
+fn a_save_right_after_a_key_write_keeps_the_keys_still_to_be_taken() {
+    let rom = key_program();
+    let mut live = booted(&rom);
+    live.set_audio_enabled(true);
+    live.debugger().add_breakpoint(execute_at(0x274));
+    stop_times(&mut live, 1);
+    let internals = live.savestate_extension().ym2612_internals;
+    assert_eq!(
+        internals.untaken_keys[0],
+        [false, true, true, true],
+        "slots 2 to 4's keys to take"
+    );
+    assert_eq!(
+        internals.slot1_late_keys,
+        [true, false, false, false, false, false],
+        "slot 1's key to latch"
+    );
+
+    let state = live.save_state();
+    let mut loaded = booted(&rom);
+    loaded
+        .load_state(&state, RomCheck::SameRom)
+        .expect("the state loads");
+    let (payload, mut extension) =
+        SystemSaveState::open(&state, None, RomCheck::AnyRom).expect("the state opens");
+    extension.ym2612_internals = Ym2612Internals::default();
+    let lacking_state = payload.seal(&extension, "", 0).expect("the state seals");
+    let mut lacking = booted(&rom);
+    lacking
+        .load_state(&lacking_state, RomCheck::AnyRom)
+        .expect("the state loads");
+    assert_eq!(loaded.state_hash(), live.state_hash(), "the loaded state");
+    for info in live.debugger_ref().list_breakpoints() {
+        live.debugger().remove_breakpoint(info.id);
+    }
+    live.set_execution_mode(ExecutionMode::Running);
+    let mut lacking_parted = false;
+    for frame in 1..=3 {
+        live.run_frame();
+        loaded.run_frame();
+        lacking.run_frame();
+        assert_eq!(
+            loaded.state_hash(),
+            live.state_hash(),
+            "{frame} frames after the load"
+        );
+        lacking_parted |= lacking.state_hash() != live.state_hash();
+    }
+    assert!(lacking_parted, "the keys still to take are needed");
 }

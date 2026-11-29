@@ -216,20 +216,73 @@ fn test_dac_channel_type() {
 fn test_key_on_off() {
     let mut ym = Ym2612::new(7_670_454, 44100);
 
-    // Key on channel 0, all operators (0xF0)
+    // Key on channel 0, all operators (0xF0): every operator reads keyed as
+    // the registers key it; slots 2 to 4 hand their envelopes the key at
+    // once, slot 1 (operator 0) after the chip's next sample.
     ym.write_register(0, 0x28, 0xF0);
 
     let channel = ym.channel(0).unwrap();
     for i in 0..4 {
-        assert!(channel.operator(i).envelope().is_key_on());
+        assert!(channel.operator(i).is_key_on());
+        assert_eq!(channel.operator(i).envelope().is_key_on(), i != 0);
     }
+    ym.clock(144);
+    ym.catch_up();
+    assert!(ym.channel(0).unwrap().operator(0).envelope().is_key_on());
 
-    // Key off channel 0
+    // Key off channel 0, slot 1 again a sample later
     ym.write_register(0, 0x28, 0x00);
 
     let channel = ym.channel(0).unwrap();
     for i in 0..4 {
-        assert!(!channel.operator(i).envelope().is_key_on());
+        assert!(!channel.operator(i).is_key_on());
+        assert_eq!(channel.operator(i).envelope().is_key_on(), i == 0);
+    }
+    ym.clock(144);
+    ym.catch_up();
+    assert!(!ym.channel(0).unwrap().operator(0).envelope().is_key_on());
+}
+
+/// Slot 1 takes a `$28` key a sample after the other three: the sample
+/// after the write starts slots 2 to 4's attack (an instant one, the
+/// default AR 31), the one after it slot 1's, as theirs ends; and slot 1
+/// stays a sample behind (the default SL 0 ends the decay at once).
+#[test]
+fn slot_1_takes_a_key_a_sample_after_the_other_slots() {
+    let mut ym = Ym2612::new(7_670_454, 44100);
+    ym.write_register(0, 0x28, 0xF0);
+    let states = |ym: &Ym2612| -> Vec<EnvelopeState> {
+        (0..4)
+            .map(|i| ym.channel(0).unwrap().operator(i).envelope().get_state())
+            .collect()
+    };
+    use EnvelopeState::{Attack, Decay, Off, Sustain};
+    ym.clock(144);
+    ym.catch_up();
+    assert_eq!(states(&ym), [Off, Attack, Attack, Attack]);
+    ym.clock(144);
+    ym.catch_up();
+    assert_eq!(states(&ym), [Attack, Decay, Decay, Decay]);
+    ym.clock(144);
+    ym.catch_up();
+    assert_eq!(states(&ym), [Decay, Sustain, Sustain, Sustain]);
+}
+
+/// A reset between a `$28` write and the next sample drops slot 1's key:
+/// the reset ends the notes, and nothing keys slot 1 after it.
+#[test]
+fn a_reset_drops_slot_1_s_late_key() {
+    let mut ym = Ym2612::new(7_670_454, 44100);
+    ym.write_register(0, 0x28, 0xF0);
+    ym.ic_reset();
+    for _ in 0..4 {
+        ym.clock(144);
+        ym.catch_up();
+    }
+    for i in 0..4 {
+        let operator = ym.channel(0).unwrap().operator(i);
+        assert!(!operator.is_key_on(), "operator {i}");
+        assert_eq!(operator.envelope().get_state(), EnvelopeState::Off);
     }
 }
 
@@ -720,15 +773,16 @@ fn test_ic_reset_silences_fm_chip() {
     ym.set_dac_value(120);
     ym.write_register(0, 0x28, 0xF0); // key on channel 0
     assert!(ym.is_dac_enabled());
-    assert!(ym.channel(0).unwrap().operator(0).envelope().is_key_on());
+    assert!(ym.channel(0).unwrap().operator(0).is_key_on());
 
     ym.ic_reset();
 
     assert!(!ym.is_dac_enabled(), "DAC should be disabled after /IC");
     assert_eq!(ym.get_dac_value(), 0, "DAC value should be cleared");
     for i in 0..4 {
+        let operator = ym.channel(0).unwrap().operator(i);
         assert!(
-            !ym.channel(0).unwrap().operator(i).envelope().is_key_on(),
+            !operator.is_key_on() && !operator.envelope().is_key_on(),
             "operator {i} should be keyed off after /IC"
         );
     }
