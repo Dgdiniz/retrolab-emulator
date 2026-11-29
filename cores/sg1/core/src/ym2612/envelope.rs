@@ -168,7 +168,7 @@ pub struct EnvelopeGenerator {
     key_on: bool,
 
     // ===== Key Scaling (set by Operator) =====
-    /// Key code for rate scaling: block*2 + (fnum >> 10)
+    /// The operator's key code (0-31), which the rate scaling reads.
     key_code: u8,
 
     /// Rate scaling factor (0-3)

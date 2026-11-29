@@ -79,57 +79,37 @@ fn test_rate_scaling_default_value() {
     }
 }
 
+/// The key code has five bits: the block times four, plus two bits of the
+/// note from the F-number's top four (bits 10 to 7): the top bit, then a
+/// bit set when the top bit is set and any of the next three is, or when
+/// the top bit is clear and all three are (the YM2608 manual's formula).
 #[test]
 fn test_key_code_calculation() {
     let mut ym = Ym2612::new(7_670_454, 44100);
 
-    // Test Key Code = Block * 2 + (F-num bit 10)
-    // F-num is 11-bit, so bit 10 is 0x400
-
-    // Block=0, F-num bit 10 = 0 -> Key Code = 0
-    ym.write_register(0, 0xA4, 0b00000000); // Block=0, F-num[10:8]=0
-    ym.write_register(0, 0xA0, 0x00); // F-num[7:0]=0
-    assert_eq!(
-        ym.channel(0).unwrap().operator(0).get_key_code(),
-        0,
-        "Block=0, F-num[10]=0 -> Key Code should be 0"
-    );
-
-    // Block=0, F-num bit 10 = 1 -> Key Code = 1
-    ym.write_register(0, 0xA4, 0b00000100); // Block=0, F-num[10]=1 (0x4 = bit 10)
-    ym.write_register(0, 0xA0, 0x00);
-    assert_eq!(
-        ym.channel(0).unwrap().operator(0).get_key_code(),
-        1,
-        "Block=0, F-num[10]=1 -> Key Code should be 1"
-    );
-
-    // Block=1, F-num bit 10 = 0 -> Key Code = 2
-    ym.write_register(0, 0xA4, 0b00001000); // Block=1, F-num[10]=0
-    ym.write_register(0, 0xA0, 0x00);
-    assert_eq!(
-        ym.channel(0).unwrap().operator(0).get_key_code(),
-        2,
-        "Block=1, F-num[10]=0 -> Key Code should be 2"
-    );
-
-    // Block=1, F-num bit 10 = 1 -> Key Code = 3
-    ym.write_register(0, 0xA4, 0b00001100); // Block=1, F-num[10]=1
-    ym.write_register(0, 0xA0, 0x00);
-    assert_eq!(
-        ym.channel(0).unwrap().operator(0).get_key_code(),
-        3,
-        "Block=1, F-num[10]=1 -> Key Code should be 3"
-    );
-
-    // Block=7, F-num bit 10 = 1 -> Key Code = 15 (max)
-    ym.write_register(0, 0xA4, 0b00111100); // Block=7, F-num[10]=1
-    ym.write_register(0, 0xA0, 0x00);
-    assert_eq!(
-        ym.channel(0).unwrap().operator(0).get_key_code(),
-        15,
-        "Block=7, F-num[10]=1 -> Key Code should be 15 (max)"
-    );
+    // (register $A4: the block and F-number bits 10-8, register $A0: bits
+    // 7-0, the key code)
+    let cases = [
+        (0b00_000_000, 0x00, 0),  // block 0, bits 10-7 0000
+        (0b00_000_011, 0x80, 1),  // block 0, bits 10-7 0111
+        (0b00_000_100, 0x00, 2),  // block 0, bits 10-7 1000
+        (0b00_000_100, 0x80, 3),  // block 0, bits 10-7 1001
+        (0b00_000_011, 0x00, 0),  // block 0, bits 10-7 0110
+        (0b00_001_000, 0x00, 4),  // block 1, bits 10-7 0000
+        (0b00_001_100, 0x00, 6),  // block 1, bits 10-7 1000
+        (0b00_001_110, 0x00, 7),  // block 1, bits 10-7 1100
+        (0b00_111_100, 0x00, 30), // block 7, bits 10-7 1000
+        (0b00_111_111, 0x80, 31), // block 7, bits 10-7 1111 (the most)
+    ];
+    for (high, low, key_code) in cases {
+        ym.write_register(0, 0xA4, high);
+        ym.write_register(0, 0xA0, low);
+        assert_eq!(
+            ym.channel(0).unwrap().operator(0).get_key_code(),
+            key_code,
+            "$A4 {high:08b}, $A0 {low:02X}"
+        );
+    }
 }
 
 #[test]
@@ -159,19 +139,19 @@ fn test_apply_key_scaling_ks3() {
     // KS=3: maximum scaling
     ym.write_register(0, 0x50, 0b11011111); // KS=3, AR=31
 
-    // Set high frequency (Block=7, F-num bit 10 = 1 -> Key Code = 15)
+    // Set high frequency (Block=7, F-num bits 10-7 1000 -> Key Code = 30)
     ym.write_register(0, 0xA4, 0b00111100);
     ym.write_register(0, 0xA0, 0x00);
 
     let op = ym.channel(0).unwrap().operator(0);
-    assert_eq!(op.get_key_code(), 15);
+    assert_eq!(op.get_key_code(), 30);
 
-    // KS=3: shift = 3-3 = 0, so offset = Key Code >> 0 = 15
-    // Effective rate = base_rate + 15
-    assert_eq!(op.apply_key_scaling(10), 25); // 10 + 15
-    assert_eq!(op.apply_key_scaling(20), 35); // 20 + 15
-    assert_eq!(op.apply_key_scaling(30), 45); // 30 + 15
-    assert_eq!(op.apply_key_scaling(50), 63); // 50 + 15, clamped to 63
+    // KS=3: shift = 3-3 = 0, so offset = Key Code >> 0 = 30
+    // Effective rate = base_rate + 30
+    assert_eq!(op.apply_key_scaling(10), 40); // 10 + 30
+    assert_eq!(op.apply_key_scaling(20), 50); // 20 + 30
+    assert_eq!(op.apply_key_scaling(30), 60); // 30 + 30
+    assert_eq!(op.apply_key_scaling(50), 63); // 50 + 30, clamped to 63
 }
 
 #[test]
@@ -181,17 +161,17 @@ fn test_apply_key_scaling_ks1() {
     // KS=1
     ym.write_register(0, 0x50, 0b01011111); // KS=1, AR=31
 
-    // Key Code = 8 (Block=4, F-num bit 10 = 0)
+    // Key Code = 16 (Block=4, F-num bits 10-7 0000)
     ym.write_register(0, 0xA4, 0b00100000); // Block=4, F-num[10]=0
     ym.write_register(0, 0xA0, 0x00);
 
     let op = ym.channel(0).unwrap().operator(0);
-    assert_eq!(op.get_key_code(), 8);
+    assert_eq!(op.get_key_code(), 16);
 
-    // KS=1: shift = 3-1 = 2, so offset = Key Code >> 2 = 8 >> 2 = 2
-    // Effective rate = base_rate + 2
-    assert_eq!(op.apply_key_scaling(10), 12); // 10 + 2
-    assert_eq!(op.apply_key_scaling(20), 22); // 20 + 2
+    // KS=1: shift = 3-1 = 2, so offset = Key Code >> 2 = 16 >> 2 = 4
+    // Effective rate = base_rate + 4
+    assert_eq!(op.apply_key_scaling(10), 14); // 10 + 4
+    assert_eq!(op.apply_key_scaling(20), 24); // 20 + 4
 }
 
 #[test]
@@ -201,17 +181,17 @@ fn test_apply_key_scaling_ks2() {
     // KS=2
     ym.write_register(0, 0x50, 0b10011111); // KS=2, AR=31
 
-    // Key Code = 8 (Block=4, F-num bit 10 = 0)
+    // Key Code = 16 (Block=4, F-num bits 10-7 0000)
     ym.write_register(0, 0xA4, 0b00100000); // Block=4
     ym.write_register(0, 0xA0, 0x00);
 
     let op = ym.channel(0).unwrap().operator(0);
-    assert_eq!(op.get_key_code(), 8);
+    assert_eq!(op.get_key_code(), 16);
 
-    // KS=2: shift = 3-2 = 1, so offset = Key Code >> 1 = 8 >> 1 = 4
-    // Effective rate = base_rate + 4
-    assert_eq!(op.apply_key_scaling(10), 14); // 10 + 4
-    assert_eq!(op.apply_key_scaling(20), 24); // 20 + 4
+    // KS=2: shift = 3-2 = 1, so offset = Key Code >> 1 = 16 >> 1 = 8
+    // Effective rate = base_rate + 8
+    assert_eq!(op.apply_key_scaling(10), 18); // 10 + 8
+    assert_eq!(op.apply_key_scaling(20), 28); // 20 + 8
 }
 
 #[test]
@@ -220,14 +200,14 @@ fn test_apply_key_scaling_clamping() {
 
     // KS=3, high frequency
     ym.write_register(0, 0x50, 0b11011111); // KS=3
-    ym.write_register(0, 0xA4, 0b00111100); // Block=7, F-num[10]=1
+    ym.write_register(0, 0xA4, 0b00111100); // Block=7, F-num[10]=1: Key Code 30
 
     let op = ym.channel(0).unwrap().operator(0);
 
     // Should clamp to 63 (6-bit max)
     assert_eq!(op.apply_key_scaling(63), 63); // Already at max
-    assert_eq!(op.apply_key_scaling(60), 63); // 60 + 15 = 75, clamped to 63
-    assert_eq!(op.apply_key_scaling(50), 63); // 50 + 15 = 65, clamped to 63
+    assert_eq!(op.apply_key_scaling(60), 63); // 60 + 30 = 90, clamped to 63
+    assert_eq!(op.apply_key_scaling(50), 63); // 50 + 30 = 80, clamped to 63
 }
 
 #[test]
@@ -255,7 +235,7 @@ fn test_key_code_updates_with_frequency() {
     ym.write_register(0, 0xA4, 0b00001000); // Block=1
     assert_eq!(
         ym.channel(0).unwrap().operator(0).get_key_code(),
-        2,
+        4,
         "Key Code should update when Block changes"
     );
 
@@ -263,17 +243,23 @@ fn test_key_code_updates_with_frequency() {
     ym.write_register(0, 0xA4, 0b00001100); // Block=1, F-num[10]=1
     assert_eq!(
         ym.channel(0).unwrap().operator(0).get_key_code(),
-        3,
+        6,
         "Key Code should update when F-num bit 10 changes"
     );
 
-    // Update low F-num (should not affect key code)
-    let prev_key_code = ym.channel(0).unwrap().operator(0).get_key_code();
+    // The low byte's top bit is the F-number's bit 7, one of the three
+    // the note's low bit reads; its other bits are not.
     ym.write_register(0, 0xA0, 0xFF); // F-num[7:0]=0xFF
     assert_eq!(
         ym.channel(0).unwrap().operator(0).get_key_code(),
-        prev_key_code,
-        "Key Code should not change when low F-num bits change"
+        7,
+        "Key Code should update when F-num bit 7 changes"
+    );
+    ym.write_register(0, 0xA0, 0x7F); // F-num[7]=0
+    assert_eq!(
+        ym.channel(0).unwrap().operator(0).get_key_code(),
+        6,
+        "Key Code should not change with F-num bits 6-0"
     );
 }
 

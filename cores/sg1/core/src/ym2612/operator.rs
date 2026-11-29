@@ -59,9 +59,8 @@ pub struct Operator {
     /// 0 = no scaling, 3 = maximum scaling
     pub rate_scaling: u8,
 
-    /// Key Code: calculated from Block and F-Number bit 10
-    /// Used for key scaling calculation
-    /// Key Code = Block * 2 + (F-num bit 10)
+    /// The key code (0-31): the block above two bits of the note, which
+    /// the rate scaling and the detune read ([`Self::update_key_code`]).
     key_code: u8,
 
     // ===== Envelope =====
@@ -364,12 +363,22 @@ impl Operator {
         self.rate_scaling
     }
 
-    /// Update Key Code from Block and F-Number
-    /// Key Code = Block * 2 + (F-num bit 10)
-    /// This should be called whenever block or freq_number changes
+    /// Work the key code out from the block and the F-number: five bits,
+    /// the block above two bits of the note taken from the F-number's top
+    /// four (bits 10 to 7): the top bit, then a bit set when the top bit is
+    /// set and any of the next three is, or when the top bit is clear and
+    /// all three are (the YM2608 manual's formula, as ymfm quotes it;
+    /// Nuked-OPN2's reading of the die agrees). Called whenever the block or
+    /// the F-number changes.
     pub fn update_key_code(&mut self) {
-        let f_num_bit10 = ((self.freq_number >> 10) & 0x01) as u8;
-        self.key_code = (self.block << 1) | f_num_bit10;
+        let top = (self.freq_number >> 10) & 1 != 0;
+        let next_three = (self.freq_number >> 7) & 0x07;
+        let low = if top {
+            next_three != 0
+        } else {
+            next_three == 0x07
+        };
+        self.key_code = (self.block << 2) | (u8::from(top) << 1) | u8::from(low);
         // Propagate to envelope for rate scaling calculations
         self.envelope
             .set_key_scaling(self.key_code, self.rate_scaling);
@@ -456,8 +465,12 @@ impl Operator {
         self.am_enable = s.am_enable;
         self.ams = s.ams;
         self.rate_scaling = s.rate_scaling;
-        self.key_code = s.key_code;
         self.envelope.from_savestate(&s.envelope);
+        // The key code is the block's and the F-number's, worked out again:
+        // an older build saved one of four bits. The phase increment stays
+        // as saved, so a note sounding at the load keeps its pitch until
+        // its frequency is written again.
+        self.update_key_code();
     }
 }
 
@@ -510,6 +523,27 @@ mod tests {
         let phase = op.phase;
         op.clock_full(0, 0, None, Some(1));
         assert_eq!(op.phase.wrapping_sub(phase), step);
+    }
+
+    /// A load works the key code out again from the block and the F-number:
+    /// an older build saved one of four bits (the block twice over and the
+    /// F-number's top bit). The increment stays as saved.
+    #[test]
+    fn a_load_works_the_key_code_out_again() {
+        let mut op = Operator::new(7_670_454);
+        // Block 5, F-number 0x4A0: its top four bits 1001, the note's two
+        // bits 11.
+        op.set_frequency(0x4A0, 5, 1);
+        op.update_key_code();
+        assert_eq!(op.get_key_code(), 5 * 4 + 3);
+        let mut saved = op.to_savestate();
+        saved.key_code = 5 * 2 + 1;
+        saved.envelope.key_code = 5 * 2 + 1;
+        saved.phase_increment += 3;
+        let mut loaded = Operator::new(7_670_454);
+        loaded.from_savestate(&saved);
+        assert_eq!(loaded.get_key_code(), 5 * 4 + 3);
+        assert_eq!(loaded.phase_increment(), op.phase_increment() + 3);
     }
 
     #[test]
