@@ -146,8 +146,8 @@ impl AddressingMode {
 // the bytes it consumes and makes the instruction's bus cycles, its reads
 // and the cycles that access nothing (`Addressable::idle_cycle`), in the
 // order the chip takes them (the SingleStepTests' cycle lists): the bus
-// counts them, and an access to a timer takes effect on its own cycle of
-// the instruction.
+// counts them, and an access to a timer or to the S-DSP takes effect on
+// its own cycle of the instruction.
 
 /// Fetch the next byte under `PC` and advance `PC`.
 pub fn fetch_pc_byte(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u8 {

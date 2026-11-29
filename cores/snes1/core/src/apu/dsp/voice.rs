@@ -58,14 +58,15 @@ impl VoiceKeys {
 }
 
 /// The keys the sound log takes down: where a sample's events change a
-/// voice's keyed state, a key-on, a key-off or a sample's end, each with
-/// the samples after the current one it belongs to (voice 0's pass reaches
-/// its keys at the end of the sample before the one its output joins). Not
-/// chip state, not saved.
+/// voice's keyed state, a key-on, a key-off or a sample's end. Each belongs
+/// to the next sample to leave the chip: voices 1-7 reach their keys before
+/// the sample they join leaves, and voice 0, whose pass straddles the
+/// boundary, after the sample before it has left. Not chip state, not
+/// saved.
 #[derive(Debug, Clone, Default)]
 pub(super) struct KeyLog {
     pub on: bool,
-    pub events: Vec<(u8, SoundEvent)>,
+    pub events: Vec<SoundEvent>,
 }
 
 impl KeyLog {
@@ -81,7 +82,6 @@ impl KeyLog {
         keys: VoiceKeys,
     ) {
         let channel = voice as u8;
-        let later = u8::from(voice == 0);
         let mut releasing = envelope.stage == Stage::Release;
         let sounding = !releasing || envelope.level != 0;
         if keys.soft_reset || keys.ending {
@@ -90,15 +90,15 @@ impl KeyLog {
                     true => SoundEvent::SampleEnd { channel },
                     false => SoundEvent::KeyOff { channel },
                 };
-                self.events.push((later, event));
+                self.events.push(event);
             }
             releasing = true;
         }
         if keys.key_off && !keys.key_on && !releasing {
-            self.events.push((later, SoundEvent::KeyOff { channel }));
+            self.events.push(SoundEvent::KeyOff { channel });
         }
         if keys.key_on {
-            self.events.push((later, key_on_event(regs, voice)));
+            self.events.push(key_on_event(regs, voice));
         }
     }
 }

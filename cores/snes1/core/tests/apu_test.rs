@@ -12,7 +12,8 @@
 //! in `apu/bus.rs`, and the drift-free sample math in
 //! `retro_core::audio::rate_converter`. The cases here pin the
 //! integration those layers can't reach, including that the 32 kHz
-//! sample cadence stays exactly drift-free over many frames.
+//! sample cadence follows the SPC700's clock and never drifts from the
+//! master clock over many frames.
 //!
 //! Reference: bsnes-plus `smp/` (IPL boot + `$F0-$FF` MMIO) and snes9x
 //! `apu/apu.cpp` (always-catch-up anti-drift model).
@@ -213,18 +214,21 @@ fn reset_reboots_apu_and_reanchors_clocks() {
 fn silent_sample_cadence_is_drift_free_over_many_frames() {
     let mut emu = idle_emulator();
     let master_clock = emu.timing().master_clock_hz as u64;
-    // The converter's defining property: cumulative samples are an
-    // exact integer function of the master cycle. A fresh converter
-    // computing the total in one shot is the ground truth; the
-    // emulator advancing one frame at a time must agree exactly.
+    // The S-DSP runs on the SPC700's clock, 32 clocks a sample, and a
+    // sample leaves it at clock 27: the samples are those the SPC700's
+    // cycles hold. The SPC700 runs ahead of the present by less than an
+    // instruction, so the count is the master clock's (a fresh converter
+    // computing it in one shot) or one more, frame after frame.
     let reference = IntegerRateConverter::new(DSP_SAMPLE_RATE_HZ, master_clock);
     for _ in 0..600 {
         emu.run_frame();
-        let expected = reference.cycles_to_samples(emu.master_cycles());
-        assert_eq!(
-            emu.bus().apu().samples_emitted(),
-            expected,
-            "32 kHz sample count must not drift from the master clock"
+        let apu = emu.bus().apu();
+        assert_eq!(apu.samples_emitted(), (apu.spc_cycles() + 4) / 32);
+        let due = reference.cycles_to_samples(emu.master_cycles());
+        assert!(
+            (due..=due + 1).contains(&apu.samples_emitted()),
+            "32 kHz sample count must not drift from the master clock: {} for {due}",
+            apu.samples_emitted()
         );
     }
     // ~10 s of audio at 60 fps must be on the order of 320 000 samples,

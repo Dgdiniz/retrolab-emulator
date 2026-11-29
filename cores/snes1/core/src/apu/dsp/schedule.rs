@@ -86,10 +86,17 @@ const fn v(voice: u8, stage: VoiceStage) -> Step {
 use Step::*;
 use VoiceStage::*;
 
-/// One list, two readings: the `SCHEDULE` table the tests check, and
+/// The clock the sample leaves the chip at: the one [`Step::Output`]
+/// runs in. The APU takes the sample there (its ring, its count, the
+/// stems and the keys), so nothing of it waits on the clocks after.
+pub(in crate::apu) const OUTPUT_CLOCK: u32 = 27;
+
+/// One list, three readings: the `SCHEDULE` table the tests check;
 /// `SDsp::run_sample`, the same steps as straight-line code, because a
 /// loop over the table would dispatch every step at run time and the
-/// chip runs this 32 000 times a second.
+/// chip runs this 32 000 times a second; and `SDsp::run_clock`, one
+/// clock of them, for the part of a sample the SPC700 reaches between
+/// two of its accesses to the chip.
 macro_rules! timetable {
     ($( $clock:literal : [ $( $step:expr ),* ] ),* $(,)?) => {
         /// The 32 clocks of a sample, in order, and the steps of each,
@@ -99,10 +106,28 @@ macro_rules! timetable {
 
         impl super::SDsp {
             /// One sample: the timetable, clock by clock, step by step.
-            pub(in crate::apu) fn run_sample(&mut self, aram: &mut [u8]) -> (i16, i16) {
-                let mut out = (0, 0);
-                $( $( self.step($step, aram, &mut out); )* )*
-                out
+            /// The sample goes to `output` at [`OUTPUT_CLOCK`], with the
+            /// chip as it stands there.
+            pub(in crate::apu) fn run_sample<F: FnMut(&mut Self, (i16, i16))>(
+                &mut self,
+                aram: &mut [u8],
+                output: &mut F,
+            ) {
+                $( $( self.step($step, aram, output); )* )*
+            }
+
+            /// Clock `clock` of a sample (below 32), step by step; at
+            /// [`OUTPUT_CLOCK`] the sample goes to `output`.
+            pub(in crate::apu) fn run_clock<F: FnMut(&mut Self, (i16, i16))>(
+                &mut self,
+                clock: u32,
+                aram: &mut [u8],
+                output: &mut F,
+            ) {
+                match clock {
+                    $( $clock => { $( self.step($step, aram, output); )* } )*
+                    _ => unreachable!("a sample has 32 clocks, not {clock}"),
+                }
             }
         }
     };
@@ -247,6 +272,16 @@ mod tests {
                 .collect();
             assert_eq!(at, [clock], "{step:?}");
         }
+    }
+
+    #[test]
+    fn the_sample_leaves_the_chip_at_the_output_clock() {
+        let at: Vec<usize> = steps()
+            .iter()
+            .filter(|(_, s)| *s == Output)
+            .map(|(c, _)| *c)
+            .collect();
+        assert_eq!(at, [OUTPUT_CLOCK as usize]);
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //! takes them (the SingleStepTests' cycle lists): each read and write,
 //! and each cycle that accesses nothing as `Addressable::idle_cycle`. A
 //! bus that counts them knows the cycle each access lands on, which is
-//! where the timers take it.
+//! where the timers and the S-DSP take it.
 
 pub mod addressing;
 pub mod decode;

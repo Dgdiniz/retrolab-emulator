@@ -338,33 +338,24 @@ impl SDsp {
         self.write_back(1, aram);
     }
 
-    /// Voice 0's left amount and dry output as the timetable left them:
-    /// the next sample's, since voice 0's pass straddles the boundary.
-    pub(in crate::apu) fn stem_carry(&self) -> [i32; 2] {
-        [self.stem_amounts[0][0], self.stem_dry[0]]
-    }
-
-    /// The stems of the sample just made, into `values` in their order
-    /// ([`STEM_VALUES`]): each voice's amounts through the main volume, as
-    /// the output applies it to their sum, each voice's dry output, and the
-    /// echo's terms through the echo volume. Voice 0's left amount and dry
-    /// output were made at the end of the sample before, which `carry`
-    /// holds; it gets this sample's last ones, the next sample's. `master`
-    /// is the sample the chip output. Returns whether something moved it
-    /// away from the stems' sum: a sum that clamped as a voice was added, a
-    /// volume's cut to 16 bits, the output's clamp, FLG's mute, or the
-    /// speakers' mix leaving a muted voice out.
+    /// The stems of the sample leaving the chip, into `values` in their
+    /// order ([`STEM_VALUES`]): each voice's amounts through the main
+    /// volume, as the output applies it to their sum, each voice's dry
+    /// output, and the echo's terms through the echo volume. Taken at the
+    /// output clock, every voice's values are this sample's: voice 0's left
+    /// amount and dry output, made at the end of the timetable before, are
+    /// not yet the next sample's. `master` is the sample the chip output.
+    /// Returns whether something moved it away from the stems' sum: a sum
+    /// that clamped as a voice was added, a volume's cut to 16 bits, the
+    /// output's clamp, FLG's mute, or the speakers' mix leaving a muted
+    /// voice out.
     pub(in crate::apu) fn stem_frame(
         &self,
-        carry: &mut [i32; 2],
         master: (i16, i16),
         values: &mut [i16; STEM_VALUES],
     ) -> bool {
-        let mut amounts = self.stem_amounts;
-        let mut dry = self.stem_dry;
-        let next = [amounts[0][0], dry[0]];
-        [amounts[0][0], dry[0]] = *carry;
-        *carry = next;
+        let amounts = self.stem_amounts;
+        let dry = self.stem_dry;
 
         let mut departs = false;
         let mut chip = [0i32; 2];

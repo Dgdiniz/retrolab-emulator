@@ -9,7 +9,7 @@
 //! per-cycle bus trace. Unlike the 65816 suite there's no `.e`/`.n` split,
 //! the SPC700 has no emulation mode and a single 64 KiB address space.
 //! The bus trace is compared too: the cycle each access lands on is the
-//! one the timers are read and set at.
+//! one the timers and the S-DSP are read and written at.
 //!
 //! What is the SPC700's is here: the case's shape, the state a case sets,
 //! what is compared, and the files' names. The rest (the runs, the counts,

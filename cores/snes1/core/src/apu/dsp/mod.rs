@@ -19,13 +19,17 @@
 //! written from shadows a few clocks after they are computed, so a
 //! write from the SPC700 in between is kept.
 //!
-//! The SPC700 and the DSP are not interleaved within a sample: the APU
-//! runs the CPU and emits one whole sample every 32 of its cycles
-//! ([`crate::apu::Apu::catch_up_to`]), so a register write always lands
-//! between two samples. The timetable still has to be the chip's, clock
-//! by clock, because the datapath's carried values make the result
-//! depend on the order within a sample, and because voice 0's pass
-//! straddles the sample boundary.
+//! The SPC700 and the DSP share a clock, one cycle of the CPU's to one
+//! clock of the timetable: the APU runs the DSP to the clock of each
+//! access the SPC700 makes to its data port, so a register write lands
+//! between the clocks the chip takes it between
+//! ([`crate::apu::Apu::catch_up_to`]). A whole sample runs as one piece
+//! when nothing comes between its clocks ([`SDsp::run_sample`]), a part
+//! of one clock by clock ([`SDsp::run_clock`]); the timetable is the
+//! chip's either way, because the datapath's carried values make the
+//! result depend on the order within a sample, and because voice 0's
+//! pass straddles the sample boundary. The sample leaves the chip at
+//! clock 27 ([`schedule::OUTPUT_CLOCK`]), and is taken there.
 //!
 //! Written from fullsnes's SNES APU chapter and Anomie's SPC700/DSP
 //! notes (the register map, the BRR format, the ADSR/GAIN rules and rate
@@ -53,6 +57,7 @@ pub use brr::{
 };
 pub(super) use echo::STEM_VALUES;
 pub(super) use registers::{VoiceDebug, DSP_REG_COUNT};
+pub(super) use schedule::OUTPUT_CLOCK;
 
 /// The DAC's range.
 #[inline]
@@ -158,7 +163,8 @@ pub(super) struct SDsp {
     echo_return: [i32; 2],
 
     // What the stems read of a sample, stored by the timetable each sample
-    // and read after it ([`SDsp::stem_frame`]); not chip state, not saved.
+    // and read as it leaves the chip ([`SDsp::stem_frame`]); not chip
+    // state, not saved.
     /// Each voice's output after its envelope, before its volumes.
     stem_dry: [i32; 8],
     /// Each voice's amounts for the two channels, through its volumes.
@@ -252,11 +258,11 @@ impl SDsp {
         self.key_log.on
     }
 
-    /// The keys noted since the last call, each with the samples after the
-    /// one just made it belongs to (0 or 1).
+    /// The keys noted since the last call. Taken as a sample leaves the
+    /// chip, they are that sample's.
     pub(in crate::apu) fn drain_key_events(
         &mut self,
-    ) -> std::vec::Drain<'_, (u8, retro_core::audio::SoundEvent)> {
+    ) -> std::vec::Drain<'_, retro_core::audio::SoundEvent> {
         self.key_log.events.drain(..)
     }
 
@@ -281,11 +287,17 @@ impl SDsp {
         }
     }
 
-    /// One step of the timetable. `run_sample` (in `schedule`) calls
-    /// this once per step with the step as a constant, so the match
-    /// folds away.
+    /// One step of the timetable. `run_sample` and `run_clock` (in
+    /// `schedule`) call this once per step with the step as a constant, so
+    /// the match folds away. The sample goes to `output` as it leaves the
+    /// chip.
     #[inline(always)]
-    fn step(&mut self, step: Step, aram: &mut [u8], out: &mut (i16, i16)) {
+    fn step<F: FnMut(&mut Self, (i16, i16))>(
+        &mut self,
+        step: Step,
+        aram: &mut [u8],
+        output: &mut F,
+    ) {
         match step {
             Step::Voice(voice, stage) => self.voice_step(usize::from(voice), stage, aram),
             Step::EchoLeftIn => self.echo_left_in(aram),
@@ -293,7 +305,10 @@ impl SDsp {
             Step::EchoFilter => self.echo_filter(),
             Step::EchoFeedback => self.echo_feedback(),
             Step::LatchPitchMod => self.latch_pitch_mod(),
-            Step::Output => *out = self.output(),
+            Step::Output => {
+                let sample = self.output();
+                output(self, sample);
+            }
             Step::LatchRouting => self.latch_routing(),
             Step::LatchEchoFlags => self.latch_echo_flags(),
             Step::ToggleKeySample => self.toggle_key_sample(),
@@ -359,7 +374,9 @@ impl SDsp {
         }
     }
 
-    /// Everything a restore needs to carry on mid-stream, bit for bit.
+    /// Everything a restore needs to carry on mid-stream, bit for bit, at
+    /// any clock of a sample: the values the datapath carries from one
+    /// clock to the next are all here.
     pub(super) fn to_savestate(&self) -> crate::savestate::DspState {
         use crate::savestate::{DspState, VoiceState};
         let voice = |v: &Voice| {
@@ -484,6 +501,13 @@ mod tests {
     use super::registers::{VoiceReg, KON};
     use super::*;
 
+    /// One sample of `dsp`: what it output.
+    fn sample(dsp: &mut SDsp, aram: &mut [u8]) -> (i16, i16) {
+        let mut out = (0, 0);
+        dsp.run_sample(aram, &mut |_, sample| out = sample);
+        out
+    }
+
     #[test]
     fn kon_and_koff_are_honoured_every_other_sample() {
         let mut dsp = SDsp::new();
@@ -553,7 +577,7 @@ mod tests {
         let mut dsp = SDsp::new();
         let mut aram = vec![0u8; 0x10000];
         for _ in 0..64 {
-            assert_eq!(dsp.run_sample(&mut aram), (0, 0));
+            assert_eq!(sample(&mut dsp, &mut aram), (0, 0));
         }
         dsp.set_voice_mute(3, true);
         dsp.set_addr(0x40);
@@ -611,10 +635,10 @@ mod tests {
         muted.set_voice_mute(0, true);
         let mut loudest = 0;
         for _ in 0..4000 {
-            let (left, _) = heard.run_sample(&mut heard_aram);
+            let (left, _) = sample(&mut heard, &mut heard_aram);
             loudest = loudest.max(left.unsigned_abs());
             assert_eq!(
-                muted.run_sample(&mut muted_aram),
+                sample(&mut muted, &mut muted_aram),
                 (0, 0),
                 "the speakers hear nothing"
             );
@@ -642,7 +666,8 @@ mod tests {
     }
 
     /// Run `dsp` `samples` samples, the keys it notes each at the sample
-    /// whose output it joins, counted from `from`.
+    /// whose output it joins, counted from `from`: taken as each sample
+    /// leaves the chip, as the APU takes them.
     fn noted_keys(
         dsp: &mut SDsp,
         aram: &mut [u8],
@@ -651,11 +676,9 @@ mod tests {
     ) -> Vec<(u64, retro_core::audio::SoundEvent)> {
         let mut noted = Vec::new();
         for sample in from..from + samples {
-            dsp.run_sample(aram);
-            noted.extend(
-                dsp.drain_key_events()
-                    .map(|(later, event)| (sample + u64::from(later), event)),
-            );
+            dsp.run_sample(aram, &mut |dsp: &mut SDsp, _| {
+                noted.extend(dsp.drain_key_events().map(|event| (sample, event)));
+            });
         }
         noted
     }
@@ -732,6 +755,127 @@ mod tests {
         assert!(dsp.key_image().is_empty(), "nothing sounds");
     }
 
+    /// A chip with voice 0 ready to play a looping block (directory at
+    /// `$0200`, the block at `$0300`), not yet keyed on, and its ARAM.
+    fn voice_ready() -> (SDsp, Vec<u8>) {
+        let mut dsp = SDsp::new();
+        let mut aram = vec![0u8; 0x10000];
+        aram[0x0200..0x0204].copy_from_slice(&[0x00, 0x03, 0x00, 0x03]);
+        aram[0x0300] = 0xc3;
+        aram[0x0301..0x0309].fill(0x79);
+        for (reg, value) in [
+            (VoiceReg::VolL, 0x7f),
+            (VoiceReg::VolR, 0x7f),
+            (VoiceReg::PitchH, 0x10),
+            (VoiceReg::Adsr1, 0x8f),
+            (VoiceReg::Adsr2, 0xe0),
+        ] {
+            dsp.set_vreg(0, reg, value);
+        }
+        dsp.regs[DIR] = 0x02;
+        dsp.regs[registers::MVOLL] = 0x7f;
+        dsp.regs[registers::MVOLR] = 0x7f;
+        dsp.regs[FLG] = 0;
+        dsp.set_addr(KON as u8);
+        (dsp, aram)
+    }
+
+    /// A sample run clock by clock is the sample run whole: its output at
+    /// the output clock, the same chip and the same audio RAM after it.
+    #[test]
+    fn a_sample_run_clock_by_clock_is_the_sample_run_whole() {
+        let (mut whole, mut whole_aram) = voice_ready();
+        whole.write_data(1);
+        let (mut parts, mut parts_aram) = (whole.clone(), whole_aram.clone());
+        let mut loudest = 0;
+        for _ in 0..200 {
+            let heard = sample(&mut whole, &mut whole_aram);
+            loudest = loudest.max(heard.0.unsigned_abs());
+            let mut out = None;
+            for clock in 0..32 {
+                parts.run_clock(clock, &mut parts_aram, &mut |_, sample| {
+                    assert_eq!(clock, schedule::OUTPUT_CLOCK);
+                    out = Some(sample);
+                });
+            }
+            assert_eq!(out, Some(heard));
+        }
+        assert!(loudest > 1000, "the voice plays");
+        assert_eq!(whole_aram, parts_aram);
+        assert_eq!(
+            format!("{:?}", whole.to_savestate()),
+            format!("{:?}", parts.to_savestate())
+        );
+    }
+
+    /// KON is taken at clock 30 of every other sample, a key sample (the
+    /// chip starts on one, so the second is the next): written between its
+    /// clocks 29 and 30 it is taken there, written after its clock 30 it
+    /// waits for the next key sample, two samples on.
+    #[test]
+    fn a_key_on_written_between_two_clocks_is_taken_by_the_clocks_after_it() {
+        let taken = |through: u32| {
+            let (mut dsp, mut aram) = voice_ready();
+            sample(&mut dsp, &mut aram);
+            for clock in 0..32 {
+                dsp.run_clock(clock, &mut aram, &mut |_, _| {});
+                if clock == through {
+                    dsp.write_data(1);
+                }
+            }
+            let mut latched = vec![dsp.key_on_mask];
+            for _ in 0..2 {
+                sample(&mut dsp, &mut aram);
+                latched.push(dsp.key_on_mask);
+            }
+            latched
+        };
+        // The latch holds through the sample between two key samples.
+        assert_eq!(taken(28), [1, 1, 0], "before clock 29: the same sample");
+        assert_eq!(taken(29), [1, 1, 0], "between 29 and 30: the same sample");
+        assert_eq!(taken(30), [0, 0, 1], "after 30: two samples on");
+        assert_eq!(taken(31), [0, 0, 1], "after 31: two samples on");
+    }
+
+    /// A state saved after any clock of a sample, the output clock's last
+    /// four included, holds every value the timetable carries to the next
+    /// clock: the chip restored from it goes on as the one it was saved
+    /// from, to the end of the sample and long after.
+    #[test]
+    fn a_state_saved_at_any_clock_of_a_sample_goes_on_exactly() {
+        for stop in 0..32 {
+            let (mut dsp, mut aram) = voice_ready();
+            dsp.write_data(1);
+            for _ in 0..40 {
+                sample(&mut dsp, &mut aram);
+            }
+            for clock in 0..stop {
+                dsp.run_clock(clock, &mut aram, &mut |_, _| {});
+            }
+            let mut restored = SDsp::new();
+            restored.from_savestate(&dsp.to_savestate());
+            let mut restored_aram = aram.clone();
+            let run_on = |dsp: &mut SDsp, aram: &mut [u8]| {
+                let mut out = Vec::new();
+                for clock in stop..32 {
+                    dsp.run_clock(clock, aram, &mut |_, sample| out.push(sample));
+                }
+                for _ in 0..40 {
+                    dsp.run_sample(aram, &mut |_, sample| out.push(sample));
+                }
+                out
+            };
+            let heard = run_on(&mut dsp, &mut aram);
+            assert!(heard.iter().any(|&(left, _)| left != 0), "the voice plays");
+            assert_eq!(
+                heard,
+                run_on(&mut restored, &mut restored_aram),
+                "saved after clock {stop}"
+            );
+            assert_eq!(aram, restored_aram, "saved after clock {stop}");
+        }
+    }
+
     #[test]
     fn a_savestate_round_trip_is_exact() {
         let mut dsp = SDsp::new();
@@ -762,14 +906,17 @@ mod tests {
         dsp.set_addr(KON as u8);
         dsp.write_data(1);
         for _ in 0..40 {
-            dsp.run_sample(&mut aram);
+            sample(&mut dsp, &mut aram);
         }
         let saved = dsp.to_savestate();
         let mut restored = SDsp::new();
         restored.from_savestate(&saved);
         let mut aram2 = aram.clone();
         for _ in 0..40 {
-            assert_eq!(dsp.run_sample(&mut aram), restored.run_sample(&mut aram2));
+            assert_eq!(
+                sample(&mut dsp, &mut aram),
+                sample(&mut restored, &mut aram2)
+            );
         }
         assert_eq!(aram, aram2);
         assert_ne!(dsp.voices[0].envelope.level, 0, "the voice is playing");

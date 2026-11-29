@@ -434,14 +434,18 @@ const RECORDED: &[(&str, &str)] = &[
     // the sound's samples below (two fewer in 300 frames). The DRAM
     // refresh holds the CPU 40 clocks a line: the loop runs fewer times a
     // frame, and work RAM, the states, the resets two frames on and the
-    // sound of 300 frames move with it (the sample counts do not).
-    ("frame 1: state hash", "ceb1d451fa1f1c1f"),
-    ("frame 1: parts", "cpu=335bf2816c68236a wram=5d0c178b6691dbf7 ppu=600c899dfbeca761 apu=16ac0ada7891f5ec dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=444cad7bc07019c7 scheduler=85227705918beebd timing=0e55f178e5221789 frame_count=0000000000000001"),
-    ("frame 60: state hash", "513d78dd8a717c43"),
-    ("frame 60: parts", "cpu=a1d51bc28e29fce4 wram=2189dc702f85a2ed ppu=6cbb6ac8793c0e5e apu=bff07f75e8af794b dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=a915279fd6bf8622 scheduler=c51da443e5eaa224 timing=0e55f178e5221789 frame_count=000000000000003c"),
-    ("frame 300: state hash", "b59c8dc2f0905e02"),
-    ("frame 300: parts", "cpu=ba1e7290294f5a62 wram=ca3d571ee49322bd ppu=6cbb6ac8793c0e5e apu=4ce17d572eb82aa4 dma=a4ca53d582377be5 system_regs=3093be96e203c93c controllers=2674934dc2ded325 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=e50091a8115cd541 scheduler=93d17d65f67b961c timing=0e55f178e5221789 frame_count=000000000000012c"),
-    ("the savestate's bytes at frame 60", "4199 bytes fd9a8ee58a74f9e1"),
+    // sound of 300 frames move with it (the sample counts do not). The
+    // S-DSP runs in step with the SPC700, a sample leaving it at its
+    // output clock: the APU's part of the states, the savestate's bytes,
+    // the resets two frames on and the sound move, a sample a frame's end
+    // falls beside now in one frame, now in the next.
+    ("frame 1: state hash", "ea581f59c488da27"),
+    ("frame 1: parts", "cpu=335bf2816c68236a wram=5d0c178b6691dbf7 ppu=600c899dfbeca761 apu=31cf93012cd8af10 dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=ac00cf7347b7bc33 scheduler=85227705918beebd timing=0e55f178e5221789 frame_count=0000000000000001"),
+    ("frame 60: state hash", "3b14ae3407ad71ed"),
+    ("frame 60: parts", "cpu=a1d51bc28e29fce4 wram=2189dc702f85a2ed ppu=6cbb6ac8793c0e5e apu=560a3bce20954f35 dma=a4ca53d582377be5 system_regs=12401bc3e69c058c controllers=a90f0cbfa2aac455 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=1aa126ec9bb13e40 scheduler=c51da443e5eaa224 timing=0e55f178e5221789 frame_count=000000000000003c"),
+    ("frame 300: state hash", "961b776cf6f99630"),
+    ("frame 300: parts", "cpu=ba1e7290294f5a62 wram=ca3d571ee49322bd ppu=6cbb6ac8793c0e5e apu=79bed5546b8f2eaa dma=a4ca53d582377be5 system_regs=3093be96e203c93c controllers=2674934dc2ded325 sram=85ee0b68fcf89525 coprocessors=a8c7f832281a39c5 bus=b99c1e0fd374b0f7 scheduler=93d17d65f67b961c timing=0e55f178e5221789 frame_count=000000000000012c"),
+    ("the savestate's bytes at frame 60", "4192 bytes acd0ed44dd3177c7"),
     ("the envelope", "envelope 1 | core snes1 | version 4 | rom hash 400f45ca07e2eda8b7dd0511268c34a11a9d8908de688ac4a59d8280c452c5ce | created at 0 | payload version 4"),
     ("load: envelope", "Ok | the saved machine's state: true"),
     // The refusal names the core by its id.
@@ -466,24 +470,26 @@ const RECORDED: &[(&str, &str)] = &[
     // the Start the pad held at frame 300.
     ("reset: right after", "hash f035b9bbc55d3f70 | work RAM b08164cfc7707d2f boots 1 NMIs 44 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
     // As the line above.
-    ("reset: two frames later", "hash 337686e7fdd3609d | work RAM 2fe50e32413b0cc5 boots 2 NMIs 46 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("reset: two frames later", "hash c4ac14fe141d5e13 | work RAM 2fe50e32413b0cc5 boots 2 NMIs 46 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // The app's Reset, a power cycle that keeps the save; its breakpoints
     // and its mode are kept.
     ("hard_reset: right after", "hash cda23bfb8772acd3 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 0"),
     // As the line above.
-    ("hard_reset: two frames later", "hash b9250134e44ec26d | work RAM ee4bc2a0bf21595a boots 1 NMIs 2 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
+    ("hard_reset: two frames later", "hash 83fa05f22b0a55a3 | work RAM ee4bc2a0bf21595a boots 1 NMIs 2 | save RAM 146a7cfda5862325 | mode Running | breakpoints 1 | region ntsc | frames 2"),
     // Netplay's power cycle removes every breakpoint, watchpoint and event.
     ("power_on_reset: right after", "hash 79ae06a1c8502cd3 | work RAM c74b47c8c74a2325 boots 0 NMIs 0 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 0"),
     // As the line above.
-    ("power_on_reset: two frames later", "hash 04ff5331eb68026d | work RAM ee4bc2a0bf21595a boots 1 NMIs 2 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
+    ("power_on_reset: two frames later", "hash 8e29c783c2a855a3 | work RAM ee4bc2a0bf21595a boots 1 NMIs 2 | save RAM b9d103fd6854a325 | mode Running | breakpoints 0 | region ntsc | frames 2"),
     // The host's sound is the S-DSP's samples read by band-limited
     // interpolation: the counts are the ratio's, the samples another
     // reading of the same 32 kHz, whose square-edged tone now overshoots
-    // between its samples as its band-limited signal does.
+    // between its samples as its band-limited signal does. A sample leaves
+    // the S-DSP at its output clock, with the SPC700's cycles: frames 60
+    // and 300 trade a stereo sample, and 300 frames hold one more.
     ("sound, frame 1", "1468 samples 614cccf441b46c59"),
-    ("sound, frame 60", "1468 samples 4baf6fe940435d91"),
-    ("sound, frame 300", "1466 samples 0a3b799c6463dd75"),
-    ("sound, 300 frames", "440274 samples 2321380fbbcf1ba9 loudest 0.4751"),
+    ("sound, frame 60", "1466 samples 2bfa0d7cacca5121"),
+    ("sound, frame 300", "1468 samples dc61a17a6fbbbf35"),
+    ("sound, 300 frames", "440276 samples 0c4db72280cdf3f9 loudest 0.4751"),
     // The display's grid says where the picture starts: `first_dot`, `first_line`.
     // The refresh rate is the frames' average, half of them with the
     // short line (fullsnes's 60.0988 Hz).

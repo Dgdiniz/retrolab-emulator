@@ -7,7 +7,7 @@
 //! time. [`ApuBus`] is the SPC700's bus for one instruction: it
 //! implements [`Addressable`] over `&mut ApuState` so the SPC700 can be
 //! stepped against it, and counts the instruction's cycles so that an
-//! access to a timer lands on its own cycle.
+//! access to a timer or to the S-DSP's data port lands on its own cycle.
 //!
 //! Splitting the state out of [`crate::apu::Apu`] is what makes the
 //! borrow check work: `Apu::catch_up_to` steps `self.spc700` while
@@ -40,6 +40,7 @@ use super::dsp::SDsp;
 use super::ipl::{IPL_BASE, IPL_ROM};
 use super::timers::{ApuTimer, DIVISOR_64KHZ, DIVISOR_8KHZ};
 use super::ApuStems;
+use super::SPC_CYCLES_PER_DSP_SAMPLE;
 
 /// Size of the APU's audio RAM (64 KiB).
 pub const ARAM_SIZE: usize = 0x10000;
@@ -185,42 +186,58 @@ impl ApuState {
         }
     }
 
-    /// Generate `samples` stereo 32 kHz samples and push them to `ring`,
-    /// to `stems` while the host takes stems, and the voices' keys to the
-    /// sound log while it takes them.
+    /// Run the S-DSP until it has run `clocks` clocks since reset (one to
+    /// each SPC700 cycle): a whole sample as one piece, a part of one clock
+    /// by clock. Each sample is taken as it leaves the chip: into the ring,
+    /// to the stems while the host takes them, and with the voices' keys
+    /// to the sound log while it takes them, its time the samples made
+    /// before it.
     ///
     /// The DSP reads its BRR data and sample directory straight from
     /// ARAM, so `dsp` and `aram` are borrowed disjointly here (two
     /// fields of the same state). `aram` is taken mutably because the
     /// echo unit writes its ring back into it.
-    pub(super) fn run_dsp(
-        &mut self,
-        samples: u64,
-        ring: &mut AudioRingBuffer<i16>,
-        mut stems: Option<&mut ApuStems>,
-    ) {
+    pub(super) fn run_dsp_to(&mut self, clocks: u64, run: &mut DspRun<'_>) {
         let keys = self.dsp.keys_logged();
-        for sample in 0..samples {
-            let (l, r) = self.dsp.run_sample(&mut self.aram[..]);
-            ring.push_slice(&[l, r]);
+        let log = &mut self.sound_log;
+        let DspRun {
+            clocks: ran,
+            samples,
+            ring,
+            stems,
+        } = run;
+        let mut output = |dsp: &mut SDsp, sample: (i16, i16)| {
+            ring.push_slice(&[sample.0, sample.1]);
             if let Some(stems) = stems.as_deref_mut() {
-                stems.record(&self.dsp, (l, r));
+                stems.record(dsp, sample);
             }
-            if keys {
-                if let Some(log) = self.sound_log.as_deref_mut() {
-                    let time = log.samples + sample;
-                    for (later, event) in self.dsp.drain_key_events() {
+            if let Some(log) = log.as_deref_mut() {
+                if keys {
+                    for event in dsp.drain_key_events() {
                         log.logger.extend([SoundLogEntry {
-                            time: time + u64::from(later),
+                            time: log.samples,
                             chip: 0,
                             event,
                         }]);
                     }
                 }
+                log.samples += 1;
             }
-        }
-        if let Some(log) = self.sound_log.as_deref_mut() {
-            log.samples += samples;
+            **samples += 1;
+        };
+        while **ran < clocks {
+            let clock = **ran % SPC_CYCLES_PER_DSP_SAMPLE;
+            if clock == 0 && clocks - **ran >= SPC_CYCLES_PER_DSP_SAMPLE {
+                self.dsp.run_sample(&mut self.aram[..], &mut output);
+                **ran += SPC_CYCLES_PER_DSP_SAMPLE;
+            } else {
+                let end = (clock + clocks - **ran).min(SPC_CYCLES_PER_DSP_SAMPLE);
+                for clock in clock..end {
+                    self.dsp
+                        .run_clock(clock as u32, &mut self.aram[..], &mut output);
+                }
+                **ran += end - clock;
+            }
         }
     }
 
@@ -329,18 +346,38 @@ impl ApuState {
     }
 }
 
+/// What a run of the S-DSP moves outside [`ApuState`]: how far the chip
+/// has run, the samples it made, the ring they go to, and the stems while
+/// the host takes them; borrowed from [`crate::apu::Apu`] for a run.
+pub(super) struct DspRun<'a> {
+    /// The DSP's clocks since reset, one to each SPC700 cycle.
+    pub(super) clocks: &'a mut u64,
+    /// The samples that left the chip since reset.
+    pub(super) samples: &'a mut u64,
+    pub(super) ring: &'a mut AudioRingBuffer<i16>,
+    pub(super) stems: Option<&'a mut ApuStems>,
+}
+
 /// The SPC700's bus for one instruction ([`crate::apu::Apu::catch_up_to`]
 /// steps it against one): [`ApuState`]'s memory map, and the
 /// instruction's time. It counts the cycles the SPC700 makes, each read,
 /// write and idle cycle its own (the CPU reports them in the chip's
-/// order), and an access that reaches a timer, a read of its output or a
-/// write of CONTROL or of a target, ticks the timers through its own
-/// cycle first: the chip's timers run while the instruction does, and an
-/// access takes its data at the end of its cycle (ares steps a cycle's
-/// timers before its data). The cycles after the last such access are
-/// ticked when the instruction ends ([`Self::timers_cycle`]).
+/// order), and an access takes effect through its own cycle: one that
+/// reaches a timer, a read of its output or a write of CONTROL or of a
+/// target, ticks the timers through its cycle first, and one of the
+/// S-DSP's data port (`$F3`) runs the DSP through it first. The chip's
+/// timers and its DSP run while the instruction does, and an access takes
+/// its data at the end of its cycle (ares and bsnes-plus step a cycle's
+/// timers and bring the DSP to it before its data). The address port
+/// (`$F2`) needs no run: the DSP reads nothing of it. The timers' cycles
+/// after the last such access are ticked when the instruction ends
+/// ([`Self::timers_cycle`]).
 pub(super) struct ApuBus<'a> {
     pub(super) state: &'a mut ApuState,
+    /// The DSP's run, while the bus has one.
+    dsp: Option<DspRun<'a>>,
+    /// The SPC700 cycle the instruction began on, since reset.
+    start: u64,
     /// The cycles of the instruction the bus has seen.
     cycle: u32,
     /// The cycle of the instruction the timers have been ticked through.
@@ -348,10 +385,25 @@ pub(super) struct ApuBus<'a> {
 }
 
 impl<'a> ApuBus<'a> {
-    /// The bus at the start of an instruction.
+    /// The bus at the start of an instruction, with no DSP to run: the
+    /// reset vector's fetch, and the tests of the memory map.
     pub(super) fn new(state: &'a mut ApuState) -> Self {
         Self {
             state,
+            dsp: None,
+            start: 0,
+            cycle: 0,
+            timers_cycle: 0,
+        }
+    }
+
+    /// The bus at the start of the instruction that begins on SPC700 cycle
+    /// `start`, with the DSP's run.
+    pub(super) fn timed(state: &'a mut ApuState, start: u64, dsp: DspRun<'a>) -> Self {
+        Self {
+            state,
+            dsp: Some(dsp),
+            start,
             cycle: 0,
             timers_cycle: 0,
         }
@@ -368,14 +420,24 @@ impl<'a> ApuBus<'a> {
         self.state.tick_timers(self.cycle - self.timers_cycle);
         self.timers_cycle = self.cycle;
     }
+
+    /// Run the DSP through the cycle just counted, the access's own.
+    fn run_dsp_to_access(&mut self) {
+        if let Some(dsp) = self.dsp.as_mut() {
+            self.state
+                .run_dsp_to(self.start + u64::from(self.cycle), dsp);
+        }
+    }
 }
 
 impl Addressable for ApuBus<'_> {
     fn read(&mut self, addr: u32) -> u8 {
         let a = (addr & 0xFFFF) as u16;
         self.cycle += 1;
-        if matches!(a, 0x00FD..=0x00FF) {
-            self.tick_timers_to_access();
+        match a {
+            0x00F3 => self.run_dsp_to_access(),
+            0x00FD..=0x00FF => self.tick_timers_to_access(),
+            _ => {}
         }
         self.state.read(a)
     }
@@ -383,8 +445,10 @@ impl Addressable for ApuBus<'_> {
     fn write(&mut self, addr: u32, value: u8) {
         let a = (addr & 0xFFFF) as u16;
         self.cycle += 1;
-        if matches!(a, 0x00F1 | 0x00FA..=0x00FC) {
-            self.tick_timers_to_access();
+        match a {
+            0x00F1 | 0x00FA..=0x00FC => self.tick_timers_to_access(),
+            0x00F3 => self.run_dsp_to_access(),
+            _ => {}
         }
         self.state.write(a, value);
     }

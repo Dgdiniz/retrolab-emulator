@@ -19,21 +19,28 @@
 //!   gives the SPC cycles owed; the last instruction's overshoot past the
 //!   present is its lead, which the next window pays.
 //! - `dsp_clock`, an [`IntegerRateConverter`] (32 kHz / master clock),
-//!   gives the target cumulative sample count.
+//!   gives the samples due by the master cycle, which the S-DSP's count
+//!   stays within one of; the savestate's layout holds it, and a build
+//!   that paces its samples by it reads it there.
 //!
 //! Because both are exact integer functions of the master cycle, the
 //! SPC clock and the sample clock cannot drift against each other, by
 //! construction, over any length of emulation.
 //!
-//! S-DSP sample generation is *interleaved* with the SPC700 step loop,
-//! not batched after it: one 32 kHz sample is emitted every 32 SPC
-//! cycles (the exact hardware ratio), so each DSP register write, a
-//! voice key-on above all, is observed at the sample it lands on. The
-//! window's total is still pinned to `dsp_clock`'s drift-free target,
-//! so interleaving changes only *when* within the window a sample is
-//! produced; emitting samples as the SPC clock advances is what lets a
-//! music driver's rapid key-on / key-off pulses survive instead of
-//! collapsing to the window's final register state.
+//! The S-DSP runs on the SPC700's clock, one clock of its 32-clock
+//! timetable to each SPC700 cycle, and the APU keeps it in step: an
+//! access to its data port (`$F3`) runs it to the access's own cycle
+//! first, so a register write lands between the clocks the chip takes it
+//! between (a key-on written in a key sample's last clocks waits for the
+//! next one, as on the console); after each instruction it runs the
+//! whole samples the SPC700 has passed, so the audio RAM they share stays
+//! in step to the sample; and at the end of each catch-up it runs to the
+//! SPC700's last cycle. Where it stands is the SPC700's cycle count, so a
+//! savestate holds nothing for it. A sample leaves the chip at its output
+//! clock, 27 of the 32, and goes to the ring there: the count follows the
+//! SPC700's cycles, within one sample of `dsp_clock`'s count at any
+//! length of run (the SPC700 runs ahead of the present by less than an
+//! instruction).
 //!
 //! Each due sample is synthesised by the S-DSP ([`dsp`]): eight BRR
 //! voices, per-voice envelopes, the echo unit (8-tap FIR + feedback +
@@ -59,7 +66,7 @@ use retro_core::sub_clock::{Ratio, SubClock};
 use spc700::Spc700;
 
 use crate::debugger::TraceEntryBinarySpc700;
-use bus::{ApuBus, ApuState, DspLog};
+use bus::{ApuBus, ApuState, DspLog, DspRun};
 
 pub use bus::ARAM_SIZE;
 pub use dsp::{
@@ -73,11 +80,17 @@ const SPC_CLOCK_HZ: u64 = 1_024_000;
 /// Native S-DSP output sample rate in Hz.
 const DSP_SAMPLE_RATE_HZ: u64 = 32_000;
 
-/// SPC700 cycles per native S-DSP sample. The DSP emits exactly one
-/// 32 kHz sample every 32 SPC cycles (1.024 MHz / 32 kHz = 32); used to
-/// pace sample generation against the SPC clock inside `catch_up_to` so
-/// DSP register writes are observed at the sample they land on.
+/// SPC700 cycles per native S-DSP sample. The DSP runs its timetable of
+/// 32 clocks once a sample, one clock to each SPC700 cycle (1.024 MHz /
+/// 32 kHz = 32).
 const SPC_CYCLES_PER_DSP_SAMPLE: u64 = SPC_CLOCK_HZ / DSP_SAMPLE_RATE_HZ;
+
+/// The samples the S-DSP makes in its first `clocks` clocks: one each time
+/// it passes its output clock.
+fn samples_made_in(clocks: u64) -> u64 {
+    (clocks + SPC_CYCLES_PER_DSP_SAMPLE - 1 - u64::from(dsp::OUTPUT_CLOCK))
+        / SPC_CYCLES_PER_DSP_SAMPLE
+}
 
 /// Capacity of the 32 kHz stereo `i16` ring, in samples (~7-8 NTSC
 /// frames). Large enough that a normal catch-up window never overflows
@@ -139,12 +152,10 @@ const fn voice(name: &'static str, channel: u8, stereo: bool) -> StemChannel {
 /// voice's last dry samples for its waveform. A host setting, not saved.
 pub(crate) struct ApuStems {
     recorder: StemRecorder<i16>,
-    /// Voice 0's left amount and dry output for the next sample.
-    carry: [i32; 2],
-    /// Whether `carry` follows the DSP: a load or a reset puts the DSP
-    /// somewhere the carry did not come from, and the sample after it
-    /// departs.
-    carried: bool,
+    /// Whether the voices' values the DSP keeps for the stems follow it: a
+    /// load or a reset puts the DSP somewhere they were not made (they are
+    /// not saved), and the sample after it departs.
+    follows: bool,
     scopes: [ScopeRing; 8],
 }
 
@@ -152,18 +163,18 @@ impl ApuStems {
     fn new() -> Self {
         Self {
             recorder: StemRecorder::new(&Apu::stem_layout(), DSP_SAMPLE_RATE_HZ as u32 * 2),
-            carry: [0; 2],
-            carried: false,
+            follows: false,
             scopes: std::array::from_fn(|_| ScopeRing::new()),
         }
     }
 
-    /// One sample, `master` the one the DSP output.
+    /// One sample, `master` the one the DSP output, taken as it leaves the
+    /// chip.
     #[inline]
     pub(in crate::apu) fn record(&mut self, dsp: &dsp::SDsp, master: (i16, i16)) {
         let mut values = [0i16; dsp::STEM_VALUES];
-        let mut departs = dsp.stem_frame(&mut self.carry, master, &mut values);
-        departs |= !std::mem::replace(&mut self.carried, true);
+        let mut departs = dsp.stem_frame(master, &mut values);
+        departs |= !std::mem::replace(&mut self.follows, true);
         for (scope, &dry) in self.scopes.iter_mut().zip(&values[16..24]) {
             scope.push(f32::from(dry) / 32768.0);
         }
@@ -182,14 +193,20 @@ pub struct Apu {
     /// The SPC700's clock against the master clock: the cycles it owes,
     /// or its last instruction's overshoot past the present.
     spc_clock: SubClock<Ratio>,
-    /// Maps master cycles -> cumulative 32 kHz samples.
+    /// Maps master cycles -> cumulative 32 kHz samples due, which the
+    /// S-DSP's own count stays within one of; kept for the savestate's
+    /// layout.
     dsp_clock: IntegerRateConverter,
     /// SPC700 cycles actually executed since reset. Ahead of the cycles
     /// due by `spc_clock`'s lead: the length of the last instruction at
     /// most, never more.
     apu_cycles: u64,
-    /// Cumulative 32 kHz samples emitted since reset. Exact function of
-    /// the master cycle, so it never drifts.
+    /// The S-DSP's clocks since reset: `apu_cycles` at the end of every
+    /// catch-up, behind it by less than a sample in one. Not saved: a load
+    /// puts it at the loaded `apu_cycles`.
+    dsp_cycles: u64,
+    /// The samples that left the S-DSP since reset, those its clocks
+    /// passed the output clock of ([`samples_made_in`]).
     dsp_samples_emitted: u64,
     /// 32 kHz stereo `i16` output (left, right interleaved) the DSP
     /// fills as samples come due.
@@ -228,6 +245,7 @@ impl Apu {
             spc_clock: SubClock::new(Ratio::new(SPC_CLOCK_HZ, DEFAULT_MASTER_CLOCK_HZ)),
             dsp_clock: IntegerRateConverter::new(DSP_SAMPLE_RATE_HZ, DEFAULT_MASTER_CLOCK_HZ),
             apu_cycles: 0,
+            dsp_cycles: 0,
             dsp_samples_emitted: 0,
             audio_ring: AudioRingBuffer::with_capacity(AUDIO_RING_CAPACITY),
             spc_trace_enabled: false,
@@ -248,6 +266,7 @@ impl Apu {
         self.spc_clock = SubClock::new(Ratio::new(SPC_CLOCK_HZ, master_clock_hz));
         self.dsp_clock = IntegerRateConverter::new(DSP_SAMPLE_RATE_HZ, master_clock_hz);
         self.apu_cycles = 0;
+        self.dsp_cycles = 0;
         self.dsp_samples_emitted = 0;
         self.audio_ring.clear();
         self.boot_spc();
@@ -266,14 +285,12 @@ impl Apu {
     ///
     /// Steps the SPC700 (ticking the timers through each instruction's
     /// cycles, to an access's own cycle where it reads or sets a timer)
-    /// until it has run the SPC cycles it owes,
-    /// interleaving 32 kHz sample generation as the SPC clock advances
-    /// (one sample per [`SPC_CYCLES_PER_DSP_SAMPLE`] SPC cycles) so a DSP
-    /// register write is observed at the sample it lands on rather than
-    /// coalesced against the window's final state. The SPC700's clock
-    /// keeps its last instruction's overshoot as a lead the next window
-    /// pays, so it never accumulates into drift, and the window's sample
-    /// total stays pinned to the drift-free `dsp_clock` count.
+    /// until it has run the SPC cycles it owes, the S-DSP in step with it:
+    /// to the cycle of each access to its data port, through the whole
+    /// samples it has passed after each instruction, and to its last cycle
+    /// at the end. The SPC700's clock keeps its last instruction's
+    /// overshoot as a lead the next window pays, so it never accumulates
+    /// into drift, and the S-DSP, which follows it, does not drift either.
     pub fn catch_up_to(&mut self, master_cycles: u64) {
         // Catch-up is monotonic. A target at or behind the master cycle
         // already reached is a no-op, this happens routinely
@@ -286,18 +303,18 @@ impl Apu {
             return;
         }
         self.spc_clock.pass_to(master_cycles);
-        // Cumulative 32 kHz samples due by this master cycle, the
-        // drift-free authority for the window's total. Computed up front
-        // so the step loop below can interleave sample generation as the
-        // SPC clock advances, instead of batching it after every register
-        // write has already landed.
-        let dsp_target = self.dsp_clock.cycles_to_samples(master_cycles);
         while self.spc_clock.owes() {
             if self.spc_trace_enabled {
                 self.capture_spc_trace_entry();
             }
             let (cycles, timers_cycle) = {
-                let mut bus = ApuBus::new(&mut self.state);
+                let dsp = DspRun {
+                    clocks: &mut self.dsp_cycles,
+                    samples: &mut self.dsp_samples_emitted,
+                    ring: &mut self.audio_ring,
+                    stems: self.stems.as_deref_mut().filter(|s| s.recorder.is_armed()),
+                };
+                let mut bus = ApuBus::timed(&mut self.state, self.apu_cycles, dsp);
                 // Every opcode costs at least one cycle; guard the loop
                 // against a pathological zero so it always terminates.
                 let cycles = self.spc700.step(&mut bus).max(1);
@@ -310,40 +327,33 @@ impl Apu {
             // the instruction's).
             debug_assert!(timers_cycle <= cycles);
             self.state.tick_timers(cycles.saturating_sub(timers_cycle));
+
+            // The whole samples the SPC700 has passed: the S-DSP reads its
+            // samples and writes its echo in the audio RAM the SPC700
+            // writes, so it keeps up with it to the sample.
+            let passed = self.apu_cycles - self.apu_cycles % SPC_CYCLES_PER_DSP_SAMPLE;
+            if passed > self.dsp_cycles {
+                self.run_dsp_to(passed);
+            }
             if self.state.key_on_written {
+                self.run_dsp_to(self.apu_cycles);
                 self.keep_key_on_state();
             }
-
-            // Emit the samples due as of the SPC cycle just reached, so the
-            // DSP register writes the instruction just made (a voice
-            // key-on above all) are observed at the sample they land on
-            // rather than coalesced against the window's final state. The
-            // DSP advances one sample per `SPC_CYCLES_PER_DSP_SAMPLE`; clamp
-            // to the window's drift-free target so the total never changes.
-            let due = (self.apu_cycles / SPC_CYCLES_PER_DSP_SAMPLE).min(dsp_target);
-            if due > self.dsp_samples_emitted {
-                let stems = self.stems.as_deref_mut().filter(|s| s.recorder.is_armed());
-                self.state
-                    .run_dsp(due - self.dsp_samples_emitted, &mut self.audio_ring, stems);
-                self.dsp_samples_emitted = due;
-            }
         }
+        self.run_dsp_to(self.apu_cycles);
+        let due = self.dsp_clock.cycles_to_samples(master_cycles);
+        self.dsp_clock.advance(master_cycles, due);
+    }
 
-        // Flush any remaining samples up to the exact drift-free target.
-        // The SPC clock can stop a sample or two short of the sample clock
-        // at the window edge (the two clocks round independently), so
-        // this top-up keeps the cumulative count exact and the cadence
-        // drift-free over any run length.
-        if dsp_target > self.dsp_samples_emitted {
-            let stems = self.stems.as_deref_mut().filter(|s| s.recorder.is_armed());
-            self.state.run_dsp(
-                dsp_target - self.dsp_samples_emitted,
-                &mut self.audio_ring,
-                stems,
-            );
-            self.dsp_samples_emitted = dsp_target;
-        }
-        self.dsp_clock.advance(master_cycles, dsp_target);
+    /// Run the S-DSP to `clocks` clocks since reset.
+    fn run_dsp_to(&mut self, clocks: u64) {
+        let mut dsp = DspRun {
+            clocks: &mut self.dsp_cycles,
+            samples: &mut self.dsp_samples_emitted,
+            ring: &mut self.audio_ring,
+            stems: self.stems.as_deref_mut().filter(|s| s.recorder.is_armed()),
+        };
+        self.state.run_dsp_to(clocks, &mut dsp);
     }
 
     /// Capture the SPC700's pre-execution state and instruction bytes
@@ -457,7 +467,7 @@ impl Apu {
         self.state.ports_apu_to_cpu
     }
 
-    /// Cumulative 32 kHz samples emitted since reset.
+    /// The 32 kHz samples that left the S-DSP since reset.
     pub fn samples_emitted(&self) -> u64 {
         self.dsp_samples_emitted
     }
@@ -600,7 +610,10 @@ impl Apu {
         self.dsp_clock =
             IntegerRateConverter::from_state(DSP_SAMPLE_RATE_HZ, master_clock_hz, &s.dsp_clock);
         self.apu_cycles = s.apu_cycles;
-        self.dsp_samples_emitted = s.dsp_samples_emitted;
+        // The S-DSP stands where the SPC700 does, and its samples follow
+        // from its clocks.
+        self.dsp_cycles = s.apu_cycles;
+        self.dsp_samples_emitted = samples_made_in(s.apu_cycles);
         self.audio_ring.clear();
         self.stems_lose_track();
         self.sound_log_interrupted();
@@ -632,8 +645,7 @@ impl Apu {
         let was = state.recorder.is_armed();
         state.recorder.arm(stems, between_frames);
         if state.recorder.is_armed() && !was {
-            state.carry = self.state.dsp.stem_carry();
-            state.carried = true;
+            state.follows = true;
         }
     }
 
@@ -644,8 +656,7 @@ impl Apu {
             let was = state.recorder.is_armed();
             state.recorder.frame_end(presented);
             if state.recorder.is_armed() && !was {
-                state.carry = self.state.dsp.stem_carry();
-                state.carried = true;
+                state.follows = true;
             }
         }
     }
@@ -809,10 +820,11 @@ impl Apu {
         self.key_on_state = latch.kept;
     }
 
-    /// The DSP is somewhere the stems' carry did not follow it.
+    /// The DSP is somewhere the values it keeps for the stems were not
+    /// made.
     fn stems_lose_track(&mut self) {
         if let Some(state) = self.stems.as_deref_mut() {
-            state.carried = false;
+            state.follows = false;
         }
     }
 }
@@ -917,19 +929,36 @@ mod tests {
         assert_eq!(apu.read_port(1, 0), 0x9D);
     }
 
+    /// The S-DSP runs on the SPC700's clock and makes a sample each time it
+    /// passes its output clock, 27 of the 32 of a sample: after any
+    /// catch-up it stands where the SPC700 does and has made the samples
+    /// those clocks hold. The SPC700 runs ahead of the present by less than
+    /// an instruction, so the count is the master clock's, or one more,
+    /// over any length of run in steps of any size.
     #[test]
-    fn sample_cadence_is_exact_and_drift_free() {
+    fn the_samples_follow_the_spc700_and_never_drift_from_the_master_clock() {
         let mut apu = Apu::new();
-        // A fresh converter computing the same thing in one shot is the
-        // ground truth; advancing in many irregular steps must agree
-        // with it exactly.
+        // A fresh converter computing the master clock's count in one shot.
         let reference = IntegerRateConverter::new(DSP_SAMPLE_RATE_HZ, DEFAULT_MASTER_CLOCK_HZ);
         let mut master = 0u64;
+        let mut ahead = 0;
         for step in 1..=5000u64 {
             master += 300 + (step % 37); // irregular master-cycle deltas
             apu.catch_up_to(master);
-            assert_eq!(apu.samples_emitted(), reference.cycles_to_samples(master));
+            assert_eq!(apu.dsp_cycles, apu.spc_cycles());
+            assert_eq!(apu.samples_emitted(), (apu.spc_cycles() + 4) / 32);
+            let due = reference.cycles_to_samples(master);
+            assert!(
+                (due..=due + 1).contains(&apu.samples_emitted()),
+                "{} samples for {due} due",
+                apu.samples_emitted()
+            );
+            ahead += apu.samples_emitted() - due;
         }
+        assert!(
+            ahead > 0,
+            "the SPC700's lead put the count one ahead at times"
+        );
     }
 
     #[test]
@@ -1048,5 +1077,129 @@ mod tests {
             "voice 0 must key on within one window (ENVX = {})",
             apu.dsp_regs()[VOICE0_ENVX],
         );
+    }
+
+    /// An APU whose S-DSP has voice 0 ready to play a looping block of
+    /// loud samples (directory at `$0200`, the block at `$0300`), FLG
+    /// clear but for the echo write, and `program` at `$0400` for the
+    /// SPC700 to run from cycle 0.
+    fn voice_ready(program: &[u8]) -> Apu {
+        let mut apu = Apu::new();
+        apu.state.aram[0x0200..0x0204].copy_from_slice(&[0x00, 0x03, 0x00, 0x03]);
+        apu.state.aram[0x0300] = 0xC3;
+        apu.state.aram[0x0301..0x0309].fill(0x77);
+        for (register, value) in [
+            (0x00, 0x40), // voice 0 VOL (L)
+            (0x01, 0x40), // VOL (R)
+            (0x03, 0x10), // PITCH (H)
+            (0x04, 0x00), // SRCN
+            (0x05, 0x8F), // ADSR1
+            (0x06, 0xE0), // ADSR2
+            (0x0C, 0x7F), // MVOL (L)
+            (0x1C, 0x7F), // MVOL (R)
+            (0x5D, 0x02), // DIR
+            (0x6C, 0x20), // FLG: no echo write
+        ] {
+            apu.spc_write(0x00F2, register);
+            apu.spc_write(0x00F3, value);
+        }
+        apu.state.aram[0x0400..0x0400 + program.len()].copy_from_slice(program);
+        apu.spc700.pc = 0x0400;
+        apu
+    }
+
+    /// An access to the S-DSP's data port runs the chip through the
+    /// access's own cycle before it takes it: the read a store makes
+    /// first, then its write, each one cycle on.
+    #[test]
+    fn a_data_port_access_runs_the_s_dsp_to_its_cycle_first() {
+        // The instruction begins on clock 24 of the first sample; the
+        // sample leaves the chip at clock 27, inside it.
+        let mut apu = voice_ready(&[0x8F, 0x01, 0xF3]); // mov $f3,#$01
+        apu.dsp_cycles = 24;
+        {
+            let dsp = DspRun {
+                clocks: &mut apu.dsp_cycles,
+                samples: &mut apu.dsp_samples_emitted,
+                ring: &mut apu.audio_ring,
+                stems: None,
+            };
+            let mut bus = ApuBus::timed(&mut apu.state, 24, dsp);
+            assert_eq!(apu.spc700.step(&mut bus), 5);
+        }
+        assert_eq!(apu.dsp_cycles, 29, "through the write, its fifth cycle");
+        assert_eq!(apu.dsp_samples_emitted, 1);
+        assert_eq!(apu.dsp_samples_emitted, samples_made_in(29));
+        assert_eq!(apu.audio_ring.available(), 2, "the sample, both sides");
+    }
+
+    /// KON is taken at clock 30 of every other sample: written through the
+    /// SPC700 in clock 29 of such a sample it is taken there, and in clock
+    /// 31 it waits for the next one, two samples on. The voice's envelope
+    /// (ENVX) shows each note's start.
+    #[test]
+    fn a_key_on_is_taken_at_the_clock_the_chip_takes_it() {
+        // The sample ENVX first moves in, with `nops` NOPs (2 cycles each)
+        // before `mov $f2,#$4c` and `mov $f3,#$01`, whose write is cycle
+        // 2 * nops + 9: clock 29 of sample 1 for 26, clock 31 for 27.
+        // Sample 1 is a key sample (the chip powers on with sample 0 one).
+        let first_moving_sample = |nops: usize| {
+            let mut program = vec![0x00; nops];
+            program.extend_from_slice(&[0x8F, 0x4C, 0xF2, 0x8F, 0x01, 0xF3, 0x2F, 0xFE]);
+            let mut apu = voice_ready(&program);
+            let per_cycle = DEFAULT_MASTER_CLOCK_HZ.div_ceil(SPC_CLOCK_HZ);
+            let mut master = 0;
+            while apu.dsp_regs()[0x08] == 0 {
+                master += per_cycle;
+                apu.catch_up_to(master);
+                assert!(apu.dsp_cycles < 64 * 32, "the voice never sounded");
+            }
+            apu.dsp_cycles / 32
+        };
+        let taken_at_once = first_moving_sample(26);
+        let taken_later = first_moving_sample(27);
+        assert_eq!(taken_later, taken_at_once + 2);
+    }
+
+    /// A state saved anywhere in a sample, the output clock's last four
+    /// included, goes on as its saver does: where the S-DSP stands follows
+    /// from the SPC700's cycles, and nothing of a sample waits on the
+    /// clocks after it leaves the chip.
+    #[test]
+    fn a_state_saved_inside_a_sample_goes_on_as_its_saver_does() {
+        let mut positions = std::collections::BTreeSet::new();
+        for start in 0..48u64 {
+            let mut apu = voice_ready(&[0x2F, 0xFE]); // bra -2
+            apu.spc_write(0x00F2, 0x4C);
+            apu.spc_write(0x00F3, 0x01);
+            let at = 20_000 + start * 7;
+            apu.catch_up_to(at);
+            positions.insert(apu.dsp_cycles % 32);
+            apu.discard_pending_audio();
+            let mut loaded = Apu::new();
+            loaded.from_savestate(&apu.to_savestate(), DEFAULT_MASTER_CLOCK_HZ);
+            assert_eq!(loaded.dsp_cycles, apu.dsp_cycles);
+            assert_eq!(loaded.samples_emitted(), apu.samples_emitted());
+            for step in 1..=20u64 {
+                let master = at + step * 1_500;
+                apu.catch_up_to(master);
+                loaded.catch_up_to(master);
+            }
+            let (mut heard, mut again) = ([0i16; 2048], [0i16; 2048]);
+            let n = apu.drain_audio(&mut heard);
+            assert_eq!(loaded.drain_audio(&mut again), n);
+            assert!(heard[..n].iter().any(|&v| v != 0), "the voice plays");
+            assert_eq!(
+                &heard[..n],
+                &again[..n],
+                "saved at clock {}",
+                positions.len()
+            );
+            assert_eq!(
+                format!("{:?}", apu.to_savestate()),
+                format!("{:?}", loaded.to_savestate())
+            );
+        }
+        assert!(positions.iter().any(|&clock| clock > 27), "{positions:?}");
     }
 }
