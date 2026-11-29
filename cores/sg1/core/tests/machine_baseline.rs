@@ -424,10 +424,15 @@ const RECORDED: &[(&str, &str)] = &[
     // its counts).
     ("frame 1: state hash", "9012bb8b604db7e6"),
     ("frame 1: parts", "cpu68k=6b077e1553b1b732 z80=d833438a3ed05bdb vdp=83f41ad2b93b85bb psg=b6e927f44eef2f3c ym2612=e647675781dc0bdd io=3c6fedfeb6914524 bus=93dce42ef61c1e7c timing=f49acf6a880a28eb ram=9c59a697fe657b9c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=0000000000000001"),
-    ("frame 60: state hash", "9a7af7d4b871b4a4"),
-    ("frame 60: parts", "cpu68k=0cc0c7e4121110fe z80=d833438a3ed05bdb vdp=a0e86f1e16e58e83 psg=8df850b6feb55735 ym2612=2aa00096ff8f6aad io=5ccb29e732035f28 bus=93dce42ef61c1e7c timing=c8e9547137799345 ram=48632110ad257b4c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000003c"),
-    ("frame 300: state hash", "cb07fdf92045f642"),
-    ("frame 300: parts", "cpu68k=62884b7c10d28f84 z80=d833438a3ed05bdb vdp=7ef7614cd4cafe58 psg=21ecffc4b7475dc2 ym2612=a9f64b3902e10a26 io=042a3110292eaa1d bus=55e7561ce03d8a3a timing=97f881ccbb702d8e ram=d9ad915fdcd57c38 z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000012c"),
+    // The YM2612's envelopes step on the chip's one envelope counter,
+    // twelve bits that skip 0 as they wrap, each keeping the count of its
+    // last step where it kept a count of its own: the YM2612's part of the
+    // state moves once that counter has wrapped, and with it the hashes
+    // taken at frames 60 and 300 and in the PAL machine.
+    ("frame 60: state hash", "dc0cdd00de760364"),
+    ("frame 60: parts", "cpu68k=0cc0c7e4121110fe z80=d833438a3ed05bdb vdp=a0e86f1e16e58e83 psg=8df850b6feb55735 ym2612=7e1aca9df88a7aad io=5ccb29e732035f28 bus=93dce42ef61c1e7c timing=c8e9547137799345 ram=48632110ad257b4c z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000003c"),
+    ("frame 300: state hash", "71566dde03eef202"),
+    ("frame 300: parts", "cpu68k=62884b7c10d28f84 z80=d833438a3ed05bdb vdp=7ef7614cd4cafe58 psg=21ecffc4b7475dc2 ym2612=d300dc68a737c0c6 io=042a3110292eaa1d bus=55e7561ce03d8a3a timing=97f881ccbb702d8e ram=d9ad915fdcd57c38 z80_ram=2b549268bfc71525 cartridge=a8c7f832281a39c5 frame_count=000000000000012c"),
     // A savestate holds no wall clock, and its payload's metadata no title:
     // the envelope names the ROM.
     ("the envelope", "envelope 1 | core sg1 | version 3 | rom hash 5bdbda6d2a59f3d8650fdf88c75783d2d48f0468d10570953ffcbeb2cc24105b | payload version 3 | title \"\""),
@@ -475,8 +480,9 @@ const RECORDED: &[(&str, &str)] = &[
     // Another region is a power cycle in it, which keeps the save (the
     // hash, right after the power cycle, as the resets' above).
     ("set_region_str(pal)", "region pal | refresh 49.7015 | hash 8eb75d3848ec0f27"),
-    // The machine power-cycled in the region, as the line above.
-    ("a PAL machine, 60 frames", "frames 60 | hash 7c610582098db4fd | refresh 49.7015"),
+    // The machine power-cycled in the region, as the line above; its hash
+    // moves with the envelopes' counter, as at frame 60.
+    ("a PAL machine, 60 frames", "frames 60 | hash fab0134c1e6a62a5 | refresh 49.7015"),
     ("set_region_str(secam)", "Err(\"unknown region 'secam' (expected 'ntsc' or 'pal')\")"),
 ];
 

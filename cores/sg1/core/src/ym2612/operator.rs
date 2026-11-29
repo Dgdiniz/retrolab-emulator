@@ -206,30 +206,32 @@ impl Operator {
         self.clock_with_am(modulation, 0)
     }
 
-    /// Clock with AM modulation applied
+    /// Clock with AM modulation applied, the envelope stepping at the count
+    /// after its last ([`EnvelopeGenerator::clock`]): an operator with no
+    /// chip around it.
     pub fn clock_with_am(&mut self, modulation: i16, am_attenuation: u16) -> i16 {
-        self.clock_full(modulation, am_attenuation, None, true)
+        let count = self.envelope.next_count();
+        self.clock_full(modulation, am_attenuation, None, Some(count))
     }
 
-    /// Full clock with optional envelope advancement.
+    /// One sample of the operator.
     ///
-    /// In real hardware, the EG updates at clock/144/3 ~ 17,756 Hz (every 3
-    /// internal samples), while phase and output are computed at the internal
-    /// rate. When `advance_eg` is false, the phase still advances and output
-    /// is computed, but the envelope state is frozen for this cycle.
-    /// `vibrato` is the LFO's offset to the F-number for this sample, none
-    /// while the channel's PMS is 0 (the step is then the one the registers
-    /// gave).
+    /// The envelopes step every third sample (clock/144/3 ~ 17,756 Hz),
+    /// while the phase and the output run every sample: `envelope_clock` is
+    /// the envelope clock's count on a sample where the envelopes step,
+    /// every operator of the chip at the same count, and none on the
+    /// others, where the envelope holds. `vibrato` is the LFO's offset to
+    /// the F-number for this sample, none while the channel's PMS is 0 (the
+    /// step is then the one the registers gave).
     pub fn clock_full(
         &mut self,
         modulation: i16,
         am_attenuation: u16,
         vibrato: Option<i32>,
-        advance_eg: bool,
+        envelope_clock: Option<u32>,
     ) -> i16 {
-        // Clock envelope only when EG tick is due
-        if advance_eg {
-            self.envelope.clock();
+        if let Some(count) = envelope_clock {
+            self.envelope.clock_at(count);
         }
 
         // SSG-EG cycle detection runs every sample
@@ -506,7 +508,7 @@ mod tests {
         let step = op.phase_increment();
         assert_eq!(op.vibrato_increment(0), step);
         let phase = op.phase;
-        op.clock_full(0, 0, None, true);
+        op.clock_full(0, 0, None, Some(1));
         assert_eq!(op.phase.wrapping_sub(phase), step);
     }
 

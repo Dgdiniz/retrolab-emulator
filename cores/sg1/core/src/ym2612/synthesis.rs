@@ -155,16 +155,20 @@ impl Ym2612 {
     fn generate_one_sample(&mut self) -> (f32, f32) {
         self.lfo.clock(lfo::CHIP_SAMPLE);
 
-        // The envelopes step every third sample (clock / 144 / 3 ~ 17.8 kHz).
+        // The envelopes step every third sample (clock / 144 / 3 ~ 17.8
+        // kHz), every operator at the count of the chip's one envelope
+        // clock, twelve bits that skip 0 as they wrap.
         self.eg_samples += 1;
-        let advance_eg = self.eg_samples == SAMPLES_PER_ENVELOPE_STEP;
-        if advance_eg {
+        let envelope_clock = if self.eg_samples == SAMPLES_PER_ENVELOPE_STEP {
             self.eg_samples = 0;
             self.eg_counter += 1;
             if self.eg_counter >= 4096 {
                 self.eg_counter = 1;
             }
-        }
+            Some(self.eg_counter)
+        } else {
+            None
+        };
 
         let pm_step = self.lfo.get_pm_step();
         let am_value = self.lfo.get_am_value();
@@ -184,7 +188,7 @@ impl Ym2612 {
             let value = if i == 5 && self.dac_enabled {
                 i32::from(self.dac_value) << 6
             } else {
-                i32::from(self.channels[i].clock_with_lfo_eg(pm_step, am_value, advance_eg))
+                i32::from(self.channels[i].clock_with_lfo_eg(pm_step, am_value, envelope_clock))
             };
             let side = |panned: bool| dac.output(value, panned) as f32 / 8192.0;
             let output = (side(stereo.left), side(stereo.right));

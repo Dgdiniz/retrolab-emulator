@@ -182,9 +182,9 @@ pub struct Ym2612 {
     /// step every third sample (clock/144/3 ~ 17,756 Hz). Machine state.
     eg_samples: u32,
 
-    /// Global EG counter (12-bit, 1-4095: it skips zero when it wraps).
-    /// Advanced, reset and saved, but the EG never uses it: each envelope keeps its own
-    /// counter.
+    /// The envelope clock's count, twelve bits, 1-4095 (it skips zero when
+    /// it wraps): one count each time the envelopes step, every operator's
+    /// step taken at it. Machine state.
     eg_counter: u32,
 
     /// Busy flag counter in input clock cycles. After a register data write,

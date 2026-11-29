@@ -245,28 +245,35 @@ impl Channel {
         self.clock_with_lfo(0, 0)
     }
 
-    /// Clock the channel once, generating one sample with LFO modulation
+    /// Clock the channel once, generating one sample with LFO modulation,
+    /// its envelopes stepping at the count after their last: a channel
+    /// with no chip around it.
     pub fn clock_with_lfo(&mut self, pm_step: u8, am_value: u8) -> i16 {
-        self.clock_with_lfo_eg(pm_step, am_value, true)
+        let count = self.operators[0].envelope().next_count();
+        self.clock_with_lfo_eg(pm_step, am_value, Some(count))
     }
 
-    /// Clock the channel once, generating one sample with LFO modulation
-    /// and optional envelope generator advancement.
+    /// Clock the channel once, generating one sample with LFO modulation.
     ///
-    /// In real YM2612 hardware, the EG runs at clock/144/3 ~ 17,756 Hz
-    /// (every 3 internal samples), while phase/output run at the full
-    /// internal rate. When `advance_eg` is false, the phase still advances
-    /// and output is computed, but the envelope level is frozen.
+    /// The envelopes step every third sample (clock/144/3 ~ 17,756 Hz),
+    /// while the phases and the output run every sample.
     ///
     /// # Arguments
     /// * `pm_step` - LFO PM step (0-31: the LFO's step divided by four)
     /// * `am_value` - LFO amplitude modulation value (0-126, triangle wave)
-    /// * `advance_eg` - Whether to advance the envelope generator this cycle
+    /// * `envelope_clock` - the envelope clock's count on a sample where the
+    ///   envelopes step, every operator at the chip's one count; none on
+    ///   the others, where the envelopes hold
     ///
     /// # Returns
     /// The channel's 14-bit output, whatever its pan: the chip's DAC gives
     /// each side its level from it, with the pan's flags (`get_stereo`).
-    pub fn clock_with_lfo_eg(&mut self, pm_step: u8, am_value: u8, advance_eg: bool) -> i16 {
+    pub fn clock_with_lfo_eg(
+        &mut self,
+        pm_step: u8,
+        am_value: u8,
+        envelope_clock: Option<u32>,
+    ) -> i16 {
         // Calculate feedback modulation for OP1
         // Real YM2612 uses average of last two OP1 outputs
         let fb_mod = if self.feedback > 0 {
@@ -360,7 +367,7 @@ impl Channel {
         // lists them (M1=OP1, C1=OP2, M2=OP3, C2=OP4); checked against
         // Genesis Plus GX:
         // Per-operator PM for CH3 special mode support.
-        let eg = advance_eg;
+        let eg = envelope_clock;
         let output = match self.algorithm {
             // Alg 0: M1 -> C1 -> M2 -> C2 -> out
             Algorithm::Algorithm0 => {

@@ -158,7 +158,10 @@ pub struct EnvelopeGenerator {
     /// 1023 = silence (maximum attenuation)
     level: u16,
 
-    /// Internal counter for rate timing
+    /// The envelope clock's count at the envelope's last step: the chip has
+    /// one envelope counter, which every operator steps on
+    /// ([`Self::clock_at`]), so where a note's first step falls in its
+    /// rate's period is where the counter stands, not where the note began.
     counter: u32,
 
     /// Key on/off state
@@ -264,7 +267,6 @@ impl EnvelopeGenerator {
     pub fn key_on(&mut self) {
         self.key_on = true;
         self.state = EnvelopeState::Attack;
-        self.counter = 0;
         // Note: Level is NOT reset on key on in YM2612
         // It continues from current level
 
@@ -298,9 +300,26 @@ impl EnvelopeGenerator {
         }
     }
 
-    /// Clock the envelope generator once
+    /// One step of an envelope with no chip around it, a test's or a
+    /// tool's: at the count after its last, as the chip's counter runs
+    /// ([`Self::next_count`]).
     pub fn clock(&mut self) {
-        self.counter = self.counter.wrapping_add(1);
+        self.clock_at(self.next_count());
+    }
+
+    /// The envelope clock's count after the envelope's last step, as the
+    /// chip's twelve-bit counter runs: 1 to 4095, never 0.
+    pub fn next_count(&self) -> u32 {
+        if self.counter >= 4095 {
+            1
+        } else {
+            self.counter + 1
+        }
+    }
+
+    /// One step at `count`, the chip's envelope clock's count.
+    pub fn clock_at(&mut self, count: u32) {
+        self.counter = count;
 
         match self.state {
             EnvelopeState::Attack => self.clock_attack(),
@@ -748,10 +767,11 @@ mod tests {
 
     /// A decay and a release take the chip's time: from rate 8 on, a rate
     /// below 48, 4p + q, moves the level 4 + q units every 2^(14 - p)
-    /// envelope clocks. A decay at D1R 10 with no key scaling (rate 20)
-    /// falls 64 units, 6 dB, in 8,192 clocks, 0.46 s on the console's clock
-    /// (an envelope clock every 432 input clocks); a release at RR 7 (rate
-    /// 30) 96 units, 9 dB, in 2,048.
+    /// envelope clocks, the count running from 1 to 4095 and again. A decay
+    /// at D1R 10 with no key scaling (rate 20) falls 64 units, 6 dB, in
+    /// 8,192 clocks, 0.46 s on the console's clock (an envelope clock every
+    /// 432 input clocks); a release at RR 7 (rate 30) 96 units, 9 dB, in
+    /// 2,048.
     #[test]
     fn a_decay_and_a_release_take_the_chip_s_time() {
         let mut eg = EnvelopeGenerator::new();
@@ -771,6 +791,25 @@ mod tests {
             eg.clock();
         }
         assert_eq!(eg.level, 64 + 96);
+    }
+
+    /// A key-on leaves the envelope clock's count where it stands: a note's
+    /// first steps fall where the chip's one counter puts them, not where
+    /// the note began.
+    #[test]
+    fn a_key_on_leaves_the_envelope_clock_where_it_stands() {
+        let mut eg = EnvelopeGenerator::new();
+        eg.attack_rate = 31;
+        eg.decay_rate = 10;
+        eg.sustain_level = 15;
+        eg.key_on();
+        eg.clock_at(100);
+        assert_eq!((eg.state, eg.level), (EnvelopeState::Decay, 0));
+        eg.key_on();
+        assert_eq!(eg.counter, 100);
+        assert_eq!(eg.next_count(), 101);
+        eg.clock_at(4095);
+        assert_eq!(eg.next_count(), 1, "the count skips 0 as it wraps");
     }
 
     #[test]
