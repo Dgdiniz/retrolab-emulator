@@ -32,6 +32,12 @@ pub trait Addressable {
         None
     }
 
+    /// A cycle of the CPU's instruction that accesses nothing. A CPU calls
+    /// it for each such cycle, in the order its chip takes them among its
+    /// reads and writes, so that a bus counting the cycles of an
+    /// instruction knows the cycle each access lands on. Default is no-op.
+    fn idle_cycle(&mut self) {}
+
     /// Read from I/O port (Z80 has separate I/O address space).
     /// The full 16-bit address bus value is provided (upper 8 bits may contain
     /// register values depending on instruction: A for IN A,(n), B for IN r,(C)).

@@ -103,7 +103,10 @@ pub fn cmp(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
     if is_mem_target(info.mode) {
         let (_dst_addr, dst_val, src_val) = read_mem_target_operands(cpu, bus, info.mode);
         compare(cpu, dst_val, src_val);
-        // No bus.write, CMP discards the would-be RMW result.
+        // No write: CMP discards the would-be result, and its last cycle,
+        // the one the other memory-target operations write in, accesses
+        // nothing.
+        bus.idle_cycle();
     } else {
         let src = read_a_target_operand(cpu, bus, info.mode);
         compare(cpu, cpu.a, src);

@@ -55,7 +55,6 @@ use retro_core::audio::{
     SoundLog, SoundLogContents, SoundLogEntry, StemChannel, StemLayout, StemRecorder, StemSet,
     StemSum, StemTake,
 };
-use retro_core::cpu::Addressable;
 use retro_core::sub_clock::{Ratio, SubClock};
 use spc700::Spc700;
 
@@ -259,16 +258,15 @@ impl Apu {
     /// Fetch the SPC700 reset vector (from the IPL ROM, mapped in by
     /// the power-on CONTROL value) and start execution there.
     fn boot_spc(&mut self) {
-        let mut bus = ApuBus {
-            state: &mut self.state,
-        };
+        let mut bus = ApuBus::new(&mut self.state);
         self.spc700.reset_with_bus(&mut bus);
     }
 
     /// Advance the APU up to the master cycle `master_cycles`.
     ///
-    /// Steps the SPC700 (ticking the timers with each instruction's
-    /// cycle cost) until it has run the SPC cycles it owes,
+    /// Steps the SPC700 (ticking the timers through each instruction's
+    /// cycles, to an access's own cycle where it reads or sets a timer)
+    /// until it has run the SPC cycles it owes,
     /// interleaving 32 kHz sample generation as the SPC clock advances
     /// (one sample per [`SPC_CYCLES_PER_DSP_SAMPLE`] SPC cycles) so a DSP
     /// register write is observed at the sample it lands on rather than
@@ -298,20 +296,20 @@ impl Apu {
             if self.spc_trace_enabled {
                 self.capture_spc_trace_entry();
             }
-            let cycles = {
-                let mut bus = ApuBus {
-                    state: &mut self.state,
-                };
-                self.spc700.step(&mut bus)
-            }
-            // Every opcode costs at least one cycle; guard the loop
-            // against a pathological zero so it always terminates.
-            .max(1);
+            let (cycles, timers_cycle) = {
+                let mut bus = ApuBus::new(&mut self.state);
+                // Every opcode costs at least one cycle; guard the loop
+                // against a pathological zero so it always terminates.
+                let cycles = self.spc700.step(&mut bus).max(1);
+                (cycles, bus.timers_cycle())
+            };
             self.apu_cycles += cycles as u64;
             self.spc_clock.ran(cycles);
-            self.state.timer0.tick(cycles);
-            self.state.timer1.tick(cycles);
-            self.state.timer2.tick(cycles);
+            // The instruction's cycles after its last access to a timer
+            // (the SPC700 reports every cycle, so the bus counted at most
+            // the instruction's).
+            debug_assert!(timers_cycle <= cycles);
+            self.state.tick_timers(cycles.saturating_sub(timers_cycle));
             if self.state.key_on_written {
                 self.keep_key_on_state();
             }
@@ -507,19 +505,13 @@ impl Apu {
     /// CPU. For the debugger and tests; note that reading a timer
     /// output (`$FD-$FF`) clears it, exactly as a real SPC read does.
     pub fn spc_read(&mut self, addr: u16) -> u8 {
-        let mut bus = ApuBus {
-            state: &mut self.state,
-        };
-        bus.read(addr as u32)
+        self.state.read(addr)
     }
 
     /// Write a byte through the SPC700 memory map without stepping the
     /// CPU (debugger / tests).
     pub fn spc_write(&mut self, addr: u16, value: u8) {
-        let mut bus = ApuBus {
-            state: &mut self.state,
-        };
-        bus.write(addr as u32, value);
+        self.state.write(addr, value);
     }
 
     /// Read-only view of ARAM (debugger / tests).

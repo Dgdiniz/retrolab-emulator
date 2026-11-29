@@ -25,7 +25,7 @@
 
 use retro_core::cpu::Addressable;
 
-use crate::addressing::{fetch_pc_byte, fetch_pc_word};
+use crate::addressing::{fetch_pc_byte, fetch_pc_word, idle_cycles};
 use crate::decode::OpcodeInfo;
 use crate::Spc700;
 
@@ -57,6 +57,8 @@ pub fn jmp(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
         }
         0x1F => {
             let base = fetch_pc_word(cpu, bus);
+            // The cycle that adds X.
+            bus.idle_cycle();
             let ptr_addr = base.wrapping_add(cpu.x as u16);
             let lo = bus.read(ptr_addr as u32) as u16;
             let hi = bus.read(ptr_addr.wrapping_add(1) as u32) as u16;
@@ -69,19 +71,27 @@ pub fn jmp(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
 
 // -- CALL ----------------------------------------------------------------
 
+/// `CALL !abs`: the address, a cycle, the two pushes, two cycles (the
+/// cycles access nothing).
 pub fn call(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     let target = fetch_pc_word(cpu, bus);
+    bus.idle_cycle();
     push_pc(cpu, bus, cpu.pc);
+    idle_cycles(bus, 2);
     cpu.pc = target;
     info.base_cycles as u32
 }
 
 // -- PCALL ---------------------------------------------------------------
 
+/// `PCALL u`: the offset, a cycle, the two pushes, a cycle (the cycles
+/// access nothing).
 pub fn pcall(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     let u = fetch_pc_byte(cpu, bus);
     let target = 0xFF00u16 | (u as u16);
+    bus.idle_cycle();
     push_pc(cpu, bus, cpu.pc);
+    bus.idle_cycle();
     cpu.pc = target;
     info.base_cycles as u32
 }
@@ -92,9 +102,15 @@ pub fn pcall(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> 
 /// push the return PC (which is already past the 1-byte opcode) then
 /// read the 16-bit vector and jump to it. `n=0` -> `$FFDE`, `n=15` ->
 /// `$FFC0`. Same low nibble pattern as `tcall`: opcode `(n << 4) | 1`.
+/// The chip reads the byte after the opcode, which it discards, and
+/// takes a cycle that accesses nothing before the pushes and another
+/// before the vector.
 pub fn tcall(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
     let n = (opcode >> 4) & 0x0F;
+    bus.read(cpu.pc as u32);
+    bus.idle_cycle();
     push_pc(cpu, bus, cpu.pc);
+    bus.idle_cycle();
     let vector = 0xFFDEu16.wrapping_sub((n as u16) << 1);
     let lo = bus.read(vector as u32) as u16;
     let hi = bus.read(vector.wrapping_add(1) as u32) as u16;
@@ -104,15 +120,19 @@ pub fn tcall(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opc
 
 // -- RET / RETI ----------------------------------------------------------
 
+/// `RET`: two cycles that access nothing, then the pulls.
 pub fn ret(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 2);
     cpu.pc = pull_pc(cpu, bus);
     info.base_cycles as u32
 }
 
 /// `RETI` pulls PSW *first*, then PCL, then PCH, i.e. the reverse of
 /// `BRK`'s push order (which is PCH, PCL, PSW). No flag massaging
-/// here: PSW comes back exactly as `BRK` saved it.
+/// here: PSW comes back exactly as `BRK` saved it. Two cycles that
+/// access nothing come before the pulls.
 pub fn reti(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 2);
     cpu.psw = cpu.pull_byte(bus);
     cpu.pc = pull_pc(cpu, bus);
     info.base_cycles as u32

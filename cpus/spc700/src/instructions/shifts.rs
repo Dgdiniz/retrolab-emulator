@@ -13,7 +13,9 @@
 
 use retro_core::cpu::Addressable;
 
-use crate::addressing::{dp_addr, dp_addr_x, fetch_pc_byte, fetch_pc_word, AddressingMode};
+use crate::addressing::{
+    dp_addr, fetch_dp_x_addr, fetch_pc_byte, fetch_pc_word, idle_cycles, AddressingMode,
+};
 use crate::decode::OpcodeInfo;
 use crate::instructions::FLAG_C;
 use crate::Spc700;
@@ -73,6 +75,8 @@ where
 {
     match mode {
         AddressingMode::Accumulator => {
+            // In the cycle after the opcode, which accesses nothing.
+            bus.idle_cycle();
             cpu.a = op(cpu, cpu.a);
         }
         AddressingMode::DirectPage => {
@@ -83,8 +87,7 @@ where
             bus.write(addr as u32, r);
         }
         AddressingMode::DirectPageX => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_addr_x(cpu, dp);
+            let addr = fetch_dp_x_addr(cpu, bus);
             let val = bus.read(addr as u32);
             let r = op(cpu, val);
             bus.write(addr as u32, r);
@@ -122,8 +125,10 @@ pub fn ror(cpu: &mut Spc700, bus: &mut dyn Addressable, _opcode: u8, info: &Opco
 }
 
 /// `XCN A` (`$9F`): swap the high and low nibbles of `A`. Sets N/Z
-/// from the result; leaves C/V/H alone.
-pub fn xcn(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+/// from the result; leaves C/V/H alone. Its four cycles after the opcode
+/// access nothing.
+pub fn xcn(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 4);
     cpu.a = cpu.a.rotate_left(4);
     cpu.update_nz_u8(cpu.a);
     info.base_cycles as u32

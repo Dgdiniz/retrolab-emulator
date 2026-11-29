@@ -26,7 +26,8 @@
 use retro_core::cpu::Addressable;
 
 use crate::addressing::{
-    dp_addr, dp_addr_x, fetch_pc_byte, fetch_pc_word, read_dp_word, AddressingMode,
+    dp_addr, fetch_dp_x_addr, fetch_pc_byte, fetch_pc_word, idle_cycles, read_dp_word_spaced,
+    AddressingMode,
 };
 use crate::decode::OpcodeInfo;
 use crate::instructions::binary_ops::{
@@ -164,7 +165,7 @@ pub fn sbc(cpu: &mut Spc700, bus: &mut dyn Addressable, _opcode: u8, info: &Opco
 pub fn addw(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     // 0x7A: `ADDW YA, $dp`.
     let dp = fetch_pc_byte(cpu, bus);
-    let operand = read_dp_word(cpu, bus, dp);
+    let operand = read_dp_word_spaced(cpu, bus, dp);
     let r = add_words(cpu, cpu.ya(), operand);
     cpu.set_ya(r);
     info.base_cycles as u32
@@ -173,7 +174,7 @@ pub fn addw(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u
 pub fn subw(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     // 0x9A: `SUBW YA, $dp`.
     let dp = fetch_pc_byte(cpu, bus);
-    let operand = read_dp_word(cpu, bus, dp);
+    let operand = read_dp_word_spaced(cpu, bus, dp);
     let r = subtract_words(cpu, cpu.ya(), operand);
     cpu.set_ya(r);
     info.base_cycles as u32
@@ -183,9 +184,20 @@ pub fn subw(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u
 
 pub fn inc(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
     match opcode {
-        0x3D => cpu.x = incremented(cpu, cpu.x),
-        0xFC => cpu.y = incremented(cpu, cpu.y),
-        0xBC => cpu.a = incremented(cpu, cpu.a),
+        // A register's, in the cycle after the opcode, which accesses
+        // nothing.
+        0x3D => {
+            bus.idle_cycle();
+            cpu.x = incremented(cpu, cpu.x);
+        }
+        0xFC => {
+            bus.idle_cycle();
+            cpu.y = incremented(cpu, cpu.y);
+        }
+        0xBC => {
+            bus.idle_cycle();
+            cpu.a = incremented(cpu, cpu.a);
+        }
         0xAB => {
             let dp = fetch_pc_byte(cpu, bus);
             let addr = dp_addr(cpu, dp);
@@ -200,8 +212,7 @@ pub fn inc(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
             bus.write(addr as u32, r);
         }
         0xBB => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_addr_x(cpu, dp);
+            let addr = fetch_dp_x_addr(cpu, bus);
             let val = bus.read(addr as u32);
             let r = incremented(cpu, val);
             bus.write(addr as u32, r);
@@ -213,9 +224,20 @@ pub fn inc(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
 
 pub fn dec(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
     match opcode {
-        0x1D => cpu.x = decremented(cpu, cpu.x),
-        0xDC => cpu.y = decremented(cpu, cpu.y),
-        0x9C => cpu.a = decremented(cpu, cpu.a),
+        // A register's, in the cycle after the opcode, which accesses
+        // nothing.
+        0x1D => {
+            bus.idle_cycle();
+            cpu.x = decremented(cpu, cpu.x);
+        }
+        0xDC => {
+            bus.idle_cycle();
+            cpu.y = decremented(cpu, cpu.y);
+        }
+        0x9C => {
+            bus.idle_cycle();
+            cpu.a = decremented(cpu, cpu.a);
+        }
         0x8B => {
             let dp = fetch_pc_byte(cpu, bus);
             let addr = dp_addr(cpu, dp);
@@ -230,8 +252,7 @@ pub fn dec(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
             bus.write(addr as u32, r);
         }
         0x9B => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_addr_x(cpu, dp);
+            let addr = fetch_dp_x_addr(cpu, bus);
             let val = bus.read(addr as u32);
             let r = decremented(cpu, val);
             bus.write(addr as u32, r);
@@ -289,8 +310,10 @@ pub fn decw(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u
 
 /// `MUL YA` (`$CF`): `YA = Y * A` (16-bit unsigned product). `Y` holds
 /// the high byte, `A` the low byte. Flags: `N` and `Z` are derived
-/// from `Y` (the high byte) ONLY, `V/H/C` are left untouched.
-pub fn mul(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+/// from `Y` (the high byte) ONLY, `V/H/C` are left untouched. Its eight
+/// cycles after the opcode access nothing.
+pub fn mul(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 8);
     cpu.set_ya(u16::from(cpu.y) * u16::from(cpu.a));
     cpu.update_nz_u8(cpu.y);
     info.base_cycles as u32
@@ -312,12 +335,13 @@ pub fn mul(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u
 ///
 /// `H` compares the low digits of `Y` and `X` as they were before the
 /// division; `N` and `Z` are the quotient byte's (`A`). `C` is never
-/// touched.
-pub fn div(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+/// touched. Its eleven cycles after the opcode access nothing.
+pub fn div(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     const STEPS: u32 = 9;
     const REGISTER_BITS: u32 = 17;
     const REGISTER: u32 = (1 << REGISTER_BITS) - 1;
 
+    idle_cycles(bus, 11);
     let divisor = u32::from(cpu.x) << STEPS;
     let mut register = u32::from(cpu.ya());
     for _ in 0..STEPS {
@@ -364,14 +388,18 @@ fn decimal_adjust(cpu: &mut Spc700, after_subtraction: bool) {
     cpu.update_nz_u8(cpu.a);
 }
 
-/// `DAA` (`$DF`): `decimal_adjust` after an addition.
-pub fn daa(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+/// `DAA` (`$DF`): `decimal_adjust` after an addition, in two cycles that
+/// access nothing.
+pub fn daa(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 2);
     decimal_adjust(cpu, false);
     info.base_cycles as u32
 }
 
-/// `DAS` (`$BE`): `decimal_adjust` after a subtraction.
-pub fn das(cpu: &mut Spc700, _bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+/// `DAS` (`$BE`): `decimal_adjust` after a subtraction, in two cycles
+/// that access nothing.
+pub fn das(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
+    idle_cycles(bus, 2);
     decimal_adjust(cpu, true);
     info.base_cycles as u32
 }

@@ -29,11 +29,17 @@ pub fn push(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
         0x0D => cpu.psw,
         _ => panic!("spc700: PUSH dispatch on unexpected opcode {:02X}", opcode),
     };
+    // The push between two cycles that access nothing.
+    bus.idle_cycle();
     cpu.push_byte(bus, val);
+    bus.idle_cycle();
     info.base_cycles as u32
 }
 
 pub fn pop(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
+    // Two cycles that access nothing before the pull.
+    bus.idle_cycle();
+    bus.idle_cycle();
     let v = cpu.pull_byte(bus);
     match opcode {
         0xAE => cpu.a = v,

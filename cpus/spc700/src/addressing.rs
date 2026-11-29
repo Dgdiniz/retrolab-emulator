@@ -143,8 +143,11 @@ impl AddressingMode {
 //
 // These all read the *operand* bytes; the opcode itself is already past
 // `PC` by the time we enter any of them. Each helper advances `PC` over
-// the bytes it consumes and performs the bus reads the instruction
-// makes, in the order the SingleStepTests record them.
+// the bytes it consumes and makes the instruction's bus cycles, its reads
+// and the cycles that access nothing (`Addressable::idle_cycle`), in the
+// order the chip takes them (the SingleStepTests' cycle lists): the bus
+// counts them, and an access to a timer takes effect on its own cycle of
+// the instruction.
 
 /// Fetch the next byte under `PC` and advance `PC`.
 pub fn fetch_pc_byte(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u8 {
@@ -177,6 +180,51 @@ pub fn dp_addr_y(cpu: &Spc700, dp: u8) -> u16 {
     cpu.dp_base() | (dp.wrapping_add(cpu.y) as u16)
 }
 
+/// `count` cycles that access nothing ([`Addressable::idle_cycle`]).
+pub fn idle_cycles(bus: &mut dyn Addressable, count: u32) {
+    for _ in 0..count {
+        bus.idle_cycle();
+    }
+}
+
+/// `$dp+X`: fetch the offset, then the cycle that adds `X`.
+pub fn fetch_dp_x_addr(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u16 {
+    let dp = fetch_pc_byte(cpu, bus);
+    bus.idle_cycle();
+    dp_addr_x(cpu, dp)
+}
+
+/// `$dp+Y`: fetch the offset, then the cycle that adds `Y`.
+pub fn fetch_dp_y_addr(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u16 {
+    let dp = fetch_pc_byte(cpu, bus);
+    bus.idle_cycle();
+    dp_addr_y(cpu, dp)
+}
+
+/// `!abs+X`: fetch the address, then the cycle that adds `X`.
+pub fn fetch_abs_x_addr(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u16 {
+    let base = fetch_pc_word(cpu, bus);
+    bus.idle_cycle();
+    base.wrapping_add(cpu.x as u16)
+}
+
+/// `!abs+Y`: fetch the address, then the cycle that adds `Y`.
+pub fn fetch_abs_y_addr(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u16 {
+    let base = fetch_pc_word(cpu, bus);
+    bus.idle_cycle();
+    base.wrapping_add(cpu.y as u16)
+}
+
+/// Store `value` at `addr` as the chip does: it reads the destination,
+/// then writes it. Anomie's SPC700 document and fullsnes both say so of
+/// every store but `MOV (X)+,A` and `MOV dp,dp`, and that `MOVW dp,YA`
+/// reads its low byte only. The read is a cycle of the instruction; at
+/// `$FD-$FF` it clears a timer's output.
+pub fn store(bus: &mut dyn Addressable, addr: u16, value: u8) {
+    bus.read(addr as u32);
+    bus.write(addr as u32, value);
+}
+
 /// `(X)`: current DP-relative indirect address through `X`.
 pub fn x_indirect_addr(cpu: &Spc700) -> u16 {
     cpu.dp_base() | (cpu.x as u16)
@@ -196,20 +244,28 @@ pub fn read_dp_word(cpu: &Spc700, bus: &mut dyn Addressable, dp: u8) -> u16 {
     (hi << 8) | lo
 }
 
-/// Write a 16-bit value at consecutive DP bytes with low-byte wrap.
-pub fn write_dp_word(cpu: &Spc700, bus: &mut dyn Addressable, dp: u8, val: u16) {
-    bus.write(dp_addr(cpu, dp) as u32, val as u8);
-    bus.write(dp_addr(cpu, dp.wrapping_add(1)) as u32, (val >> 8) as u8);
+/// [`read_dp_word`] with a cycle between its two bytes, as `MOVW YA,dp`,
+/// `ADDW` and `SUBW` read their word (`CMPW` reads it without).
+pub fn read_dp_word_spaced(cpu: &Spc700, bus: &mut dyn Addressable, dp: u8) -> u16 {
+    let lo = bus.read(dp_addr(cpu, dp) as u32) as u16;
+    bus.idle_cycle();
+    let hi = bus.read(dp_addr(cpu, dp.wrapping_add(1)) as u32) as u16;
+    (hi << 8) | lo
 }
 
-/// Resolve `($dp+X)` to the absolute 16-bit address it points to.
+/// Resolve `($dp+X)` to the absolute 16-bit address it points to: the
+/// cycle that adds `X`, then the pointer.
 pub fn indirect_indirect_x(cpu: &Spc700, bus: &mut dyn Addressable, dp: u8) -> u16 {
+    bus.idle_cycle();
     read_dp_word(cpu, bus, dp.wrapping_add(cpu.x))
 }
 
 /// Resolve `($dp)+Y` to the absolute 16-bit address it points to (base
-/// in DP, `Y` added at use).
+/// in DP, `Y` added at use), as an instruction that reads it does: a
+/// cycle, then the pointer. `MOV ($dp)+Y,A` takes its cycle after the
+/// pointer instead.
 pub fn indirect_indirect_y(cpu: &Spc700, bus: &mut dyn Addressable, dp: u8) -> u16 {
+    bus.idle_cycle();
     read_dp_word(cpu, bus, dp).wrapping_add(cpu.y as u16)
 }
 
@@ -348,7 +404,7 @@ mod tests {
         assert_eq!(y_indirect_addr(&cpu), 0x00AA);
     }
 
-    // -- read_dp_word / write_dp_word -------------------------------------
+    // -- read_dp_word / read_dp_word_spaced ------------------------------
 
     #[test]
     fn read_dp_word_is_little_endian_within_dp() {
@@ -387,15 +443,13 @@ mod tests {
     }
 
     #[test]
-    fn write_dp_word_round_trips_through_read() {
+    fn read_dp_word_spaced_reads_the_same_word() {
         let mut cpu = Spc700::new();
         cpu.psw = 0;
         let mut bus = TinyBus::new();
-        write_dp_word(&cpu, &mut bus, 0x10, 0xBEEF);
-        assert_eq!(bus.read(0x0010), 0xEF);
-        assert_eq!(bus.read(0x0011), 0xBE);
-        let v = read_dp_word(&cpu, &mut bus, 0x10);
-        assert_eq!(v, 0xBEEF);
+        bus.write(0x00FF, 0xEF);
+        bus.write(0x0000, 0xBE);
+        assert_eq!(read_dp_word_spaced(&cpu, &mut bus, 0xFF), 0xBEEF);
     }
 
     // -- indirect_indirect_x / indirect_indirect_y ------------------------

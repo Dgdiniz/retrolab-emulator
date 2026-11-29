@@ -3,7 +3,8 @@
 //!
 //! These tests use a minimal in-memory bus so they can run without
 //! the SNES address map. Bus-driven scenarios (full instruction
-//! execution) live in `tests/singlestep_runner.rs`.
+//! execution) live in `tests/singlestep_runner.rs`; the few here pin the
+//! cycles of the stores and of an indexed read.
 
 use retro_core::cpu::{Addressable, Clockable, Resettable};
 
@@ -264,4 +265,158 @@ fn clrv_clears_v_and_h_but_not_other_flags() {
     assert!(!cpu.get_flag(FLAG_H));
     assert!(cpu.get_flag(FLAG_C));
     assert!(cpu.get_flag(FLAG_N));
+}
+
+// -- Bus cycles -------------------------------------------------------------
+
+/// One cycle of an instruction, as [`CycleBus`] sees it.
+#[derive(Debug, PartialEq, Eq)]
+enum Cycle {
+    Read(u16),
+    Write(u16, u8),
+    Idle,
+}
+
+/// A 64 KiB bus that keeps the cycles an instruction makes.
+struct CycleBus {
+    ram: TinyBus,
+    cycles: Vec<Cycle>,
+}
+
+impl CycleBus {
+    /// The bus with `program` at `$0200`, where [`run_at_0200`] starts.
+    fn with_program(program: &[u8]) -> Self {
+        let mut ram = TinyBus::new();
+        ram.ram[0x200..0x200 + program.len()].copy_from_slice(program);
+        Self {
+            ram,
+            cycles: Vec::new(),
+        }
+    }
+}
+
+impl Addressable for CycleBus {
+    fn read(&mut self, addr: u32) -> u8 {
+        self.cycles.push(Cycle::Read(addr as u16));
+        self.ram.read(addr)
+    }
+
+    fn write(&mut self, addr: u32, value: u8) {
+        self.cycles.push(Cycle::Write(addr as u16, value));
+        self.ram.write(addr, value);
+    }
+
+    fn idle_cycle(&mut self) {
+        self.cycles.push(Cycle::Idle);
+    }
+}
+
+/// Run the instruction at `$0200` with direct page 0: its cycles, which
+/// must be as many as it says it took.
+fn run_at_0200(cpu: &mut Spc700, bus: &mut CycleBus) -> Vec<Cycle> {
+    cpu.pc = 0x0200;
+    cpu.psw = 0;
+    let taken = cpu.step(bus);
+    let cycles = std::mem::take(&mut bus.cycles);
+    assert_eq!(cycles.len() as u32, taken, "{cycles:?}");
+    cycles
+}
+
+#[test]
+fn a_store_reads_its_destination_before_writing_it() {
+    use Cycle::{Read, Write};
+    let mut cpu = Spc700::new();
+    cpu.a = 0x5A;
+
+    // MOV $FD, A: the read at $FD is what clears timer 0's output.
+    let mut bus = CycleBus::with_program(&[0xC4, 0xFD]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [
+            Read(0x0200),
+            Read(0x0201),
+            Read(0x00FD),
+            Write(0x00FD, 0x5A)
+        ]
+    );
+
+    // MOV $FD, #$12, the immediate first.
+    let mut bus = CycleBus::with_program(&[0x8F, 0x12, 0xFD]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [
+            Read(0x0200),
+            Read(0x0201),
+            Read(0x0202),
+            Read(0x00FD),
+            Write(0x00FD, 0x12)
+        ]
+    );
+
+    // MOVW $FD, YA reads its low byte only.
+    cpu.y = 0xC3;
+    let mut bus = CycleBus::with_program(&[0xDA, 0xFD]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [
+            Read(0x0200),
+            Read(0x0201),
+            Read(0x00FD),
+            Write(0x00FD, 0x5A),
+            Write(0x00FE, 0xC3)
+        ]
+    );
+}
+
+#[test]
+fn two_stores_write_without_reading_their_destination() {
+    use Cycle::{Idle, Read, Write};
+    let mut cpu = Spc700::new();
+    cpu.a = 0x77;
+    cpu.x = 0xFE;
+
+    // MOV (X)+, A: two cycles that access nothing, then the write.
+    let mut bus = CycleBus::with_program(&[0xAF]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [Read(0x0200), Idle, Idle, Write(0x00FE, 0x77)]
+    );
+    assert_eq!(cpu.x, 0xFF);
+
+    // MOV $FF, $10: the source's offset and byte, then the destination's
+    // offset, then the write.
+    let mut bus = CycleBus::with_program(&[0xFA, 0x10, 0xFF]);
+    bus.ram.ram[0x10] = 0x99;
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [
+            Read(0x0200),
+            Read(0x0201),
+            Read(0x0010),
+            Read(0x0202),
+            Write(0x00FF, 0x99)
+        ]
+    );
+}
+
+#[test]
+fn an_access_comes_after_the_cycles_the_chip_takes_before_it() {
+    use Cycle::{Idle, Read};
+    let mut cpu = Spc700::new();
+    cpu.x = 0x02;
+
+    // MOV A, $FB+X: the cycle that adds X comes before the read of $FD,
+    // its fourth cycle.
+    let mut bus = CycleBus::with_program(&[0xF4, 0xFB]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [Read(0x0200), Read(0x0201), Idle, Read(0x00FD)]
+    );
+
+    // MOVW YA, $FD: a cycle between the two bytes.
+    let mut bus = CycleBus::with_program(&[0xBA, 0xFD]);
+    assert_eq!(
+        run_at_0200(&mut cpu, &mut bus),
+        [Read(0x0200), Read(0x0201), Read(0x00FD), Idle, Read(0x00FE)]
+    );
 }

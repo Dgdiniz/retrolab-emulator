@@ -10,6 +10,12 @@
 //! handler for each of the 256 opcodes. An opcode no handler expects
 //! `panic!`s, so SingleStepTests surface it as `panicked` rather than
 //! silently passing.
+//!
+//! Every cycle of an instruction reaches the bus, in the order the chip
+//! takes them (the SingleStepTests' cycle lists): each read and write,
+//! and each cycle that accesses nothing as `Addressable::idle_cycle`. A
+//! bus that counts them knows the cycle each access lands on, which is
+//! where the timers take it.
 
 pub mod addressing;
 pub mod decode;

@@ -13,12 +13,13 @@
 //!   never touches `N`/`Z`/`H`/`C`/`V`.
 //!
 //! Each branch returns `base_cycles + 2` when the branch is taken,
-//! `base_cycles` otherwise, matching the SingleStepTests cycle deltas.
+//! `base_cycles` otherwise, matching the SingleStepTests cycle deltas:
+//! a taken branch's last two cycles access nothing.
 
 use retro_core::cpu::Addressable;
 
 use super::{FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
-use crate::addressing::{dp_addr, dp_addr_x, fetch_pc_byte};
+use crate::addressing::{dp_addr, fetch_dp_x_addr, fetch_pc_byte, idle_cycles};
 use crate::decode::OpcodeInfo;
 use crate::Spc700;
 
@@ -28,6 +29,7 @@ fn take_branch(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo, t
     let offset = fetch_pc_byte(cpu, bus) as i8 as i16;
     let mut cycles = info.base_cycles as u32;
     if taken {
+        idle_cycles(bus, 2);
         cpu.pc = cpu.pc.wrapping_add(offset as u16);
         cycles += 2;
     }
@@ -46,6 +48,7 @@ pub fn dispatch_conditional(
 ) -> u32 {
     if opcode == 0x2F {
         let offset = fetch_pc_byte(cpu, bus) as i8 as i16;
+        idle_cycles(bus, 2);
         cpu.pc = cpu.pc.wrapping_add(offset as u16);
         return info.base_cycles as u32;
     }
@@ -74,9 +77,9 @@ pub fn dispatch_conditional(
 /// the *direction*: `0x03` style -> branch when bit IS set, `0x13`
 /// style -> branch when bit is CLEAR.
 ///
-/// Reads the DP byte first, then the signed relative offset, then
-/// applies the branch with the usual `+2` penalty when taken. No flags
-/// are touched.
+/// Reads the DP byte first, then (a cycle that accesses nothing between)
+/// the signed relative offset, then applies the branch with the usual
+/// `+2` penalty when taken. No flags are touched.
 pub fn dispatch_bit_branch(
     cpu: &mut Spc700,
     bus: &mut dyn Addressable,
@@ -86,6 +89,7 @@ pub fn dispatch_bit_branch(
     let bit = (opcode >> 5) & 7;
     let dp = fetch_pc_byte(cpu, bus);
     let val = bus.read(dp_addr(cpu, dp) as u32);
+    bus.idle_cycle();
     let bit_set = (val & (1 << bit)) != 0;
     // BBS variants have low nibble 0x3 (0x03/0x23/...); BBC variants
     // have low nibble 0x3 with the next opcode column shifted by 0x10
@@ -98,18 +102,22 @@ pub fn dispatch_bit_branch(
 /// `CBNE $dp, rel` (`0x2E`) and `CBNE $dp+X, rel` (`0xDE`). Compares
 /// the accumulator against the addressed byte and branches when they
 /// differ. The comparison NEVER updates `N`/`Z`/`C`/`V`/`H`, these
-/// are completely private branch deciders.
+/// are completely private branch deciders. A cycle that accesses nothing
+/// comes between the byte and the offset.
 pub fn cbne(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
-    let dp = fetch_pc_byte(cpu, bus);
     let addr = match opcode {
-        0x2E => dp_addr(cpu, dp),
-        0xDE => dp_addr_x(cpu, dp),
+        0x2E => {
+            let dp = fetch_pc_byte(cpu, bus);
+            dp_addr(cpu, dp)
+        }
+        0xDE => fetch_dp_x_addr(cpu, bus),
         _ => panic!(
             "spc700: cbne dispatched with non-CBNE opcode {:02X}",
             opcode
         ),
     };
     let val = bus.read(addr as u32);
+    bus.idle_cycle();
     let taken = cpu.a != val;
     take_branch(cpu, bus, info, taken)
 }
@@ -128,7 +136,9 @@ pub fn dbnz(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
             bus.write(addr as u32, nv);
             nv
         }
+        // Two cycles that access nothing before the offset.
         0xFE => {
+            idle_cycles(bus, 2);
             cpu.y = cpu.y.wrapping_sub(1);
             cpu.y
         }

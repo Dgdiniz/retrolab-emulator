@@ -73,9 +73,11 @@ fn read_addressed_bit(cpu: &mut Spc700, bus: &mut dyn Addressable) -> u8 {
 }
 
 /// `OR1 c, m.b` (`0x0A`) / `OR1 c, /m.b` (`0x2A`). The `MemBitNot`
-/// variant inverts the addressed bit before OR-ing into C.
+/// variant inverts the addressed bit before OR-ing into C. Its last
+/// cycle accesses nothing.
 pub fn or1(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &OpcodeInfo) -> u32 {
     let mut bit_val = read_addressed_bit(cpu, bus);
+    bus.idle_cycle();
     if opcode == 0x2A {
         bit_val ^= 1;
     }
@@ -96,8 +98,10 @@ pub fn and1(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
 }
 
 /// `EOR1 c, m.b` (`0x8A`). Only one mode, there is no `/m.b` variant.
+/// Its last cycle accesses nothing.
 pub fn eor1(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     let bit_val = read_addressed_bit(cpu, bus);
+    bus.idle_cycle();
     let new_c = (cpu.get_flag(FLAG_C) as u8) ^ bit_val;
     cpu.set_flag(FLAG_C, new_c != 0);
     info.base_cycles as u32
@@ -113,10 +117,12 @@ pub fn mov1(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
             cpu.set_flag(FLAG_C, bit_val != 0);
         }
         // MOV1 m.b, C, store C into the addressed bit, leaving the
-        // other 7 bits of the destination byte alone.
+        // other 7 bits of the destination byte alone; a cycle that
+        // accesses nothing between the read and the write.
         0xCA => {
             let (addr, bit) = fetch_mem_bit(cpu, bus);
             let val = bus.read(addr as u32);
+            bus.idle_cycle();
             let mask = 1u8 << bit;
             let new_val = if cpu.get_flag(FLAG_C) {
                 val | mask
@@ -133,25 +139,28 @@ pub fn mov1(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
 // -- Handlers: TSET / TCLR --------------------------------------------------
 
 /// `TSET !abs, A` (`0x0E`): compute `N`/`Z` flags from `A - mem` (the
-/// difference is discarded), then write `mem | A` back.
+/// difference is discarded), then write `mem | A` back. The chip reads
+/// the byte a second time before the write.
 pub fn tset(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     let addr = fetch_pc_word(cpu, bus);
     let mem = bus.read(addr as u32);
     let diff = cpu.a.wrapping_sub(mem);
     cpu.set_flag(FLAG_N, diff & 0x80 != 0);
     cpu.set_flag(FLAG_Z, diff == 0);
+    bus.read(addr as u32);
     bus.write(addr as u32, mem | cpu.a);
     info.base_cycles as u32
 }
 
 /// `TCLR !abs, A` (`0x4E`): same flag derivation as TSET, but writes
-/// `mem & ~A` back.
+/// `mem & ~A` back; the byte read a second time before the write too.
 pub fn tclr(cpu: &mut Spc700, bus: &mut dyn Addressable, info: &OpcodeInfo) -> u32 {
     let addr = fetch_pc_word(cpu, bus);
     let mem = bus.read(addr as u32);
     let diff = cpu.a.wrapping_sub(mem);
     cpu.set_flag(FLAG_N, diff & 0x80 != 0);
     cpu.set_flag(FLAG_Z, diff == 0);
+    bus.read(addr as u32);
     bus.write(addr as u32, mem & !cpu.a);
     info.base_cycles as u32
 }

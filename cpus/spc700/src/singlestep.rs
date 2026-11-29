@@ -8,6 +8,8 @@
 //! provides the full CPU/RAM state before and after one instruction plus the
 //! per-cycle bus trace. Unlike the 65816 suite there's no `.e`/`.n` split,
 //! the SPC700 has no emulation mode and a single 64 KiB address space.
+//! The bus trace is compared too: the cycle each access lands on is the
+//! one the timers are read and set at.
 //!
 //! What is the SPC700's is here: the case's shape, the state a case sets,
 //! what is compared, and the files' names. The rest (the runs, the counts,
@@ -18,7 +20,7 @@
 //! the default (and WASM) builds never pull in `serde` or the runner.
 
 use crate::Spc700;
-use retro_core::testing::singlestep::{CpuUnderTest, CycleCheck, FlatMemory};
+use retro_core::testing::singlestep::{BusCycle, CpuUnderTest, CycleCheck, FlatMemory};
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -116,6 +118,7 @@ impl CpuUnderTest for UnderTest {
         let mut cpu = Spc700::new();
         let mut memory = FlatMemory::new(RAM_SIZE);
         apply_initial_state(&mut cpu, &mut memory, case);
+        memory.record_cycles();
         Self { cpu, memory }
     }
 
@@ -124,7 +127,9 @@ impl CpuUnderTest for UnderTest {
     }
 
     fn differences(&mut self, case: &TestSpc700) -> Vec<String> {
-        state_differences(&self.cpu, &self.memory, case)
+        let mut differences = state_differences(&self.cpu, &self.memory, case);
+        differences.extend(cycle_difference(self.memory.cycles(), case));
+        differences
     }
 
     fn expected_cycles(case: &TestSpc700) -> u32 {
@@ -222,6 +227,58 @@ fn state_differences(cpu: &Spc700, memory: &FlatMemory, test: &TestSpc700) -> Ve
     }
 
     errors
+}
+
+/// The first of the instruction's bus cycles that is not the case's: a read
+/// or a write must be at the case's address with its byte, and an idle cycle
+/// must be one the case lists with no byte (a `"wait"`, or a `"read"` of
+/// the address the chip leaves on the bus while it accesses nothing); and
+/// the bus must see every cycle the case lists.
+fn cycle_difference(cycles: &[BusCycle], test: &TestSpc700) -> Option<String> {
+    let first = cycles
+        .iter()
+        .zip(&test.cycles)
+        .enumerate()
+        .find(|(_, (ours, theirs))| !same_cycle(ours, theirs));
+    match first {
+        Some((index, (ours, theirs))) => Some(format!(
+            "bus cycle {index}: expected {}, got {ours:?}",
+            describe_cycle(theirs)
+        )),
+        None if cycles.len() != test.cycles.len() => Some(format!(
+            "bus cycles: expected {}, the bus saw {}",
+            test.cycles.len(),
+            cycles.len()
+        )),
+        None => None,
+    }
+}
+
+fn same_cycle(ours: &BusCycle, theirs: &CycleEntry) -> bool {
+    let CycleEntry::Bus(address, data, kind) = theirs;
+    match (ours, address, data) {
+        (BusCycle::Read { address, value }, CycleAddress::Value(a), CycleData::Value(v)) => {
+            kind == "read" && a == address && v == value
+        }
+        (BusCycle::Write { address, value }, CycleAddress::Value(a), CycleData::Value(v)) => {
+            kind == "write" && a == address && v == value
+        }
+        (BusCycle::Idle, _, CycleData::Null) => kind == "wait" || kind == "read",
+        _ => false,
+    }
+}
+
+fn describe_cycle(cycle: &CycleEntry) -> String {
+    let CycleEntry::Bus(address, data, kind) = cycle;
+    let address = match address {
+        CycleAddress::Value(a) => format!("{a:04X}"),
+        CycleAddress::Null => "----".to_string(),
+    };
+    let data = match data {
+        CycleData::Value(v) => format!("{v:02X}"),
+        CycleData::Null => "--".to_string(),
+    };
+    format!("{kind} {address} {data}")
 }
 
 fn state_line(label: &str, s: &StateSpc700) -> String {

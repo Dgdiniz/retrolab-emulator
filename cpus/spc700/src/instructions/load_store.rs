@@ -19,12 +19,17 @@
 //! - `MOVW YA, $dp`: load the 16-bit word, update `N`/`Z` from the
 //!   full 16-bit value.
 //! - `MOVW $dp, YA`: store the word, leaving flags alone.
+//!
+//! A store reads its destination before it writes it, as the chip does
+//! ([`store`]), but `MOV (X)+,A` and `MOV $dp,$dp`, and `MOVW $dp,YA`
+//! reads its low byte only.
 
 use retro_core::cpu::Addressable;
 
 use crate::addressing::{
-    fetch_pc_byte, fetch_pc_word, indirect_indirect_x, indirect_indirect_y, read_dp_word,
-    write_dp_word, x_indirect_addr,
+    dp_addr, fetch_abs_x_addr, fetch_abs_y_addr, fetch_dp_x_addr, fetch_dp_y_addr, fetch_pc_byte,
+    fetch_pc_word, indirect_indirect_x, indirect_indirect_y, read_dp_word, read_dp_word_spaced,
+    store, x_indirect_addr,
 };
 use crate::decode::OpcodeInfo;
 use crate::Spc700;
@@ -35,35 +40,43 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
 
     match opcode {
         // -- Register-to-register (Implied) ---------------------------------
+        //
+        // Each takes the cycle after its opcode, which accesses nothing.
 
         // MOV A, X
         0x7D => {
+            bus.idle_cycle();
             cpu.a = cpu.x;
             cpu.update_nz_u8(cpu.a);
         }
         // MOV A, Y
         0xDD => {
+            bus.idle_cycle();
             cpu.a = cpu.y;
             cpu.update_nz_u8(cpu.a);
         }
         // MOV X, A
         0x5D => {
+            bus.idle_cycle();
             cpu.x = cpu.a;
             cpu.update_nz_u8(cpu.x);
         }
         // MOV Y, A
         0xFD => {
+            bus.idle_cycle();
             cpu.y = cpu.a;
             cpu.update_nz_u8(cpu.y);
         }
         // MOV X, SP
         0x9D => {
+            bus.idle_cycle();
             cpu.x = cpu.sp;
             cpu.update_nz_u8(cpu.x);
         }
         // MOV SP, X, quirk: this is the only register-to-register MOV
         // that does NOT update N/Z (checked against snes9x and bsnes-plus).
         0xBD => {
+            bus.idle_cycle();
             cpu.sp = cpu.x;
         }
 
@@ -111,39 +124,36 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
         // MOV $dp, A
         0xC4 => {
             let dp = fetch_pc_byte(cpu, bus);
-            bus.write((dp_base | dp as u16) as u32, cpu.a);
+            store(bus, dp_base | dp as u16, cpu.a);
         }
         // MOV $dp, X
         0xD8 => {
             let dp = fetch_pc_byte(cpu, bus);
-            bus.write((dp_base | dp as u16) as u32, cpu.x);
+            store(bus, dp_base | dp as u16, cpu.x);
         }
         // MOV $dp, Y
         0xCB => {
             let dp = fetch_pc_byte(cpu, bus);
-            bus.write((dp_base | dp as u16) as u32, cpu.y);
+            store(bus, dp_base | dp as u16, cpu.y);
         }
 
         // -- Loads from direct-page indexed ---------------------------------
 
         // MOV A, $dp+X
         0xF4 => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.x) as u16);
+            let addr = fetch_dp_x_addr(cpu, bus);
             cpu.a = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.a);
         }
         // MOV X, $dp+Y
         0xF9 => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.y) as u16);
+            let addr = fetch_dp_y_addr(cpu, bus);
             cpu.x = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.x);
         }
         // MOV Y, $dp+X
         0xFB => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.x) as u16);
+            let addr = fetch_dp_x_addr(cpu, bus);
             cpu.y = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.y);
         }
@@ -152,21 +162,18 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
 
         // MOV $dp+X, A
         0xD4 => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.x) as u16);
-            bus.write(addr as u32, cpu.a);
+            let addr = fetch_dp_x_addr(cpu, bus);
+            store(bus, addr, cpu.a);
         }
         // MOV $dp+Y, X
         0xD9 => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.y) as u16);
-            bus.write(addr as u32, cpu.x);
+            let addr = fetch_dp_y_addr(cpu, bus);
+            store(bus, addr, cpu.x);
         }
         // MOV $dp+X, Y
         0xDB => {
-            let dp = fetch_pc_byte(cpu, bus);
-            let addr = dp_base | (dp.wrapping_add(cpu.x) as u16);
-            bus.write(addr as u32, cpu.y);
+            let addr = fetch_dp_x_addr(cpu, bus);
+            store(bus, addr, cpu.y);
         }
 
         // -- Loads from absolute --------------------------------------------
@@ -195,31 +202,31 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
         // MOV !abs, A
         0xC5 => {
             let addr = fetch_pc_word(cpu, bus);
-            bus.write(addr as u32, cpu.a);
+            store(bus, addr, cpu.a);
         }
         // MOV !abs, X
         0xC9 => {
             let addr = fetch_pc_word(cpu, bus);
-            bus.write(addr as u32, cpu.x);
+            store(bus, addr, cpu.x);
         }
         // MOV !abs, Y
         0xCC => {
             let addr = fetch_pc_word(cpu, bus);
-            bus.write(addr as u32, cpu.y);
+            store(bus, addr, cpu.y);
         }
 
         // -- Loads from absolute indexed ------------------------------------
 
         // MOV A, !abs+X
         0xF5 => {
-            let base = fetch_pc_word(cpu, bus);
-            cpu.a = bus.read(base.wrapping_add(cpu.x as u16) as u32);
+            let addr = fetch_abs_x_addr(cpu, bus);
+            cpu.a = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.a);
         }
         // MOV A, !abs+Y
         0xF6 => {
-            let base = fetch_pc_word(cpu, bus);
-            cpu.a = bus.read(base.wrapping_add(cpu.y as u16) as u32);
+            let addr = fetch_abs_y_addr(cpu, bus);
+            cpu.a = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.a);
         }
 
@@ -227,37 +234,44 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
 
         // MOV !abs+X, A
         0xD5 => {
-            let base = fetch_pc_word(cpu, bus);
-            bus.write(base.wrapping_add(cpu.x as u16) as u32, cpu.a);
+            let addr = fetch_abs_x_addr(cpu, bus);
+            store(bus, addr, cpu.a);
         }
         // MOV !abs+Y, A
         0xD6 => {
-            let base = fetch_pc_word(cpu, bus);
-            bus.write(base.wrapping_add(cpu.y as u16) as u32, cpu.a);
+            let addr = fetch_abs_y_addr(cpu, bus);
+            store(bus, addr, cpu.a);
         }
 
         // -- Indirect through X ---------------------------------------------
 
         // MOV A, (X)
         0xE6 => {
+            bus.idle_cycle();
             cpu.a = bus.read(x_indirect_addr(cpu) as u32);
             cpu.update_nz_u8(cpu.a);
         }
         // MOV (X), A
         0xC6 => {
-            bus.write(x_indirect_addr(cpu) as u32, cpu.a);
+            bus.idle_cycle();
+            store(bus, x_indirect_addr(cpu), cpu.a);
         }
 
         // -- Indirect through X with auto-increment -------------------------
 
         // MOV A, (X)+   (post-increment X with wrap)
         0xBF => {
+            bus.idle_cycle();
             cpu.a = bus.read(x_indirect_addr(cpu) as u32);
+            bus.idle_cycle();
             cpu.x = cpu.x.wrapping_add(1);
             cpu.update_nz_u8(cpu.a);
         }
-        // MOV (X)+, A   (post-increment X with wrap)
+        // MOV (X)+, A   (post-increment X with wrap): two cycles that
+        // access nothing, then the write, which no read precedes.
         0xAF => {
+            bus.idle_cycle();
+            bus.idle_cycle();
             bus.write(x_indirect_addr(cpu) as u32, cpu.a);
             cpu.x = cpu.x.wrapping_add(1);
         }
@@ -275,7 +289,7 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
         0xC7 => {
             let dp = fetch_pc_byte(cpu, bus);
             let addr = indirect_indirect_x(cpu, bus, dp);
-            bus.write(addr as u32, cpu.a);
+            store(bus, addr, cpu.a);
         }
 
         // -- Indirect-indirect Y ($dp)+Y ------------------------------------
@@ -287,11 +301,12 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
             cpu.a = bus.read(addr as u32);
             cpu.update_nz_u8(cpu.a);
         }
-        // MOV ($dp)+Y, A
+        // MOV ($dp)+Y, A: the pointer, then the cycle that adds Y.
         0xD7 => {
             let dp = fetch_pc_byte(cpu, bus);
-            let addr = indirect_indirect_y(cpu, bus, dp);
-            bus.write(addr as u32, cpu.a);
+            let pointer = read_dp_word(cpu, bus, dp);
+            bus.idle_cycle();
+            store(bus, pointer.wrapping_add(cpu.y as u16), cpu.a);
         }
 
         // -- DirectPageImm: MOV $dp, #imm -----------------------------------
@@ -300,16 +315,18 @@ pub fn mov(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opcod
         0x8F => {
             let imm = fetch_pc_byte(cpu, bus);
             let dp = fetch_pc_byte(cpu, bus);
-            bus.write((dp_base | dp as u16) as u32, imm);
+            store(bus, dp_base | dp as u16, imm);
         }
 
         // -- DirectPage-to-DirectPage: MOV $dp(dst), $dp(src) ---------------
 
-        // MOV $dp, $dp   (encoded SOURCE byte first, DESTINATION second).
+        // MOV $dp, $dp   (encoded SOURCE byte first, DESTINATION second):
+        // the source's offset and byte, then the destination's offset and
+        // the write, which no read precedes.
         0xFA => {
             let src = fetch_pc_byte(cpu, bus);
-            let dst = fetch_pc_byte(cpu, bus);
             let val = bus.read((dp_base | src as u16) as u32);
+            let dst = fetch_pc_byte(cpu, bus);
             bus.write((dp_base | dst as u16) as u32, val);
         }
 
@@ -330,14 +347,16 @@ pub fn movw(cpu: &mut Spc700, bus: &mut dyn Addressable, opcode: u8, info: &Opco
         // based on the full 16-bit result.
         0xBA => {
             let dp = fetch_pc_byte(cpu, bus);
-            let v = read_dp_word(cpu, bus, dp);
+            let v = read_dp_word_spaced(cpu, bus, dp);
             cpu.set_ya(v);
             cpu.update_nz_u16(v);
         }
-        // MOVW $dp, YA, store Y:A (16-bit) into DP, no flag update.
+        // MOVW $dp, YA, store Y:A (16-bit) into DP, no flag update; the
+        // low byte read first, as a store, the high byte written only.
         0xDA => {
             let dp = fetch_pc_byte(cpu, bus);
-            write_dp_word(cpu, bus, dp, cpu.ya());
+            store(bus, dp_addr(cpu, dp), cpu.a);
+            bus.write(dp_addr(cpu, dp.wrapping_add(1)) as u32, cpu.y);
         }
         _ => panic!(
             "spc700: movw dispatched with non-MOVW opcode {:02X} ({:?})",

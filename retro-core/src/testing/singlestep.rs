@@ -634,10 +634,25 @@ pub fn print_sweep(sweep: &SweepResult, group: Option<fn(&str) -> String>, top: 
     }
 }
 
+/// One cycle of an instruction on a [`FlatMemory`]'s bus, as the memory
+/// records them ([`FlatMemory::record_cycles`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusCycle {
+    /// A read of `address`, which gave `value`.
+    Read { address: u32, value: u8 },
+    /// A write of `value` at `address`.
+    Write { address: u32, value: u8 },
+    /// A cycle that accesses nothing ([`Addressable::idle_cycle`]).
+    Idle,
+}
+
 /// RAM of a power-of-two size with every address masked to it: the memory
-/// of a CPU whose address space is flat, as a case gives it.
+/// of a CPU whose address space is flat, as a case gives it. It can record
+/// the cycles of its bus, for a CPU whose cases list them.
 pub struct FlatMemory {
     bytes: Vec<u8>,
+    /// The cycles the bus has seen, while the memory records them.
+    cycles: Option<Vec<BusCycle>>,
 }
 
 impl FlatMemory {
@@ -646,7 +661,21 @@ impl FlatMemory {
         assert!(size.is_power_of_two(), "a flat memory of {size} bytes");
         Self {
             bytes: vec![0; size],
+            cycles: None,
         }
+    }
+
+    /// Record every cycle of the bus from now on: its reads, its writes and
+    /// its idle cycles, in their order ([`Self::load`] and [`Self::set`]
+    /// are no cycles).
+    pub fn record_cycles(&mut self) {
+        self.cycles = Some(Vec::new());
+    }
+
+    /// The cycles recorded since [`Self::record_cycles`], none when it was
+    /// not called.
+    pub fn cycles(&self) -> &[BusCycle] {
+        self.cycles.as_deref().unwrap_or(&[])
     }
 
     /// Write each `(address, value)` of `entries`.
@@ -670,11 +699,24 @@ impl FlatMemory {
 
 impl Addressable for FlatMemory {
     fn read(&mut self, address: u32) -> u8 {
-        self.byte(address)
+        let value = self.byte(address);
+        if let Some(cycles) = &mut self.cycles {
+            cycles.push(BusCycle::Read { address, value });
+        }
+        value
     }
 
     fn write(&mut self, address: u32, value: u8) {
         self.set(address, value);
+        if let Some(cycles) = &mut self.cycles {
+            cycles.push(BusCycle::Write { address, value });
+        }
+    }
+
+    fn idle_cycle(&mut self) {
+        if let Some(cycles) = &mut self.cycles {
+            cycles.push(BusCycle::Idle);
+        }
     }
 }
 
@@ -1054,5 +1096,34 @@ mod tests {
         assert_eq!(memory.read(0x120), 0xCD);
         memory.write(0x2FF, 0xEF);
         assert_eq!(memory.byte(0xFF), 0xEF);
+    }
+
+    #[test]
+    fn a_flat_memory_records_its_cycles_only_when_asked() {
+        let mut memory = FlatMemory::new(0x100);
+        memory.load([(0x10, 0xAB)]);
+        memory.read(0x10);
+        memory.idle_cycle();
+        assert_eq!(memory.cycles(), []);
+
+        memory.record_cycles();
+        memory.read(0x110);
+        memory.idle_cycle();
+        memory.write(0x20, 0xCD);
+        memory.set(0x30, 0xEF);
+        assert_eq!(
+            memory.cycles(),
+            [
+                BusCycle::Read {
+                    address: 0x110,
+                    value: 0xAB
+                },
+                BusCycle::Idle,
+                BusCycle::Write {
+                    address: 0x20,
+                    value: 0xCD
+                },
+            ]
+        );
     }
 }

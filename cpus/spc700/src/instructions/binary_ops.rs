@@ -16,8 +16,8 @@
 use retro_core::cpu::Addressable;
 
 use crate::addressing::{
-    dp_addr, dp_addr_x, fetch_pc_byte, fetch_pc_word, indirect_indirect_x, indirect_indirect_y,
-    x_indirect_addr, y_indirect_addr, AddressingMode,
+    dp_addr, fetch_abs_x_addr, fetch_abs_y_addr, fetch_dp_x_addr, fetch_pc_byte, fetch_pc_word,
+    indirect_indirect_x, indirect_indirect_y, x_indirect_addr, y_indirect_addr, AddressingMode,
 };
 use crate::Spc700;
 
@@ -41,22 +41,25 @@ pub(super) fn read_a_target_operand(
             bus.read(dp_addr(cpu, dp) as u32)
         }
         AddressingMode::DirectPageX => {
-            let dp = fetch_pc_byte(cpu, bus);
-            bus.read(dp_addr_x(cpu, dp) as u32)
+            let addr = fetch_dp_x_addr(cpu, bus);
+            bus.read(addr as u32)
         }
         AddressingMode::Absolute => {
             let addr = fetch_pc_word(cpu, bus);
             bus.read(addr as u32)
         }
         AddressingMode::AbsoluteX => {
-            let base = fetch_pc_word(cpu, bus);
-            bus.read(base.wrapping_add(cpu.x as u16) as u32)
+            let addr = fetch_abs_x_addr(cpu, bus);
+            bus.read(addr as u32)
         }
         AddressingMode::AbsoluteY => {
-            let base = fetch_pc_word(cpu, bus);
-            bus.read(base.wrapping_add(cpu.y as u16) as u32)
+            let addr = fetch_abs_y_addr(cpu, bus);
+            bus.read(addr as u32)
         }
-        AddressingMode::IndirectX => bus.read(x_indirect_addr(cpu) as u32),
+        AddressingMode::IndirectX => {
+            bus.idle_cycle();
+            bus.read(x_indirect_addr(cpu) as u32)
+        }
         AddressingMode::IndirectIndirectX => {
             let dp = fetch_pc_byte(cpu, bus);
             let addr = indirect_indirect_x(cpu, bus, dp);
@@ -75,7 +78,8 @@ pub(super) fn read_a_target_operand(
 }
 
 /// Resolve `(dst_addr, dst_val, src_val)` for a "memory-target"
-/// binary-ALU opcode.
+/// binary-ALU opcode, its cycles up to the last: the caller's write (or
+/// `CMP`'s idle cycle) is that one.
 ///
 /// The three modes covered (`DirectPageDirectPage`, `DirectPageImm`,
 /// `IxIy`) all compute the result against an in-memory destination
@@ -101,9 +105,10 @@ pub(super) fn read_mem_target_operands(
     let dp_base = cpu.dp_base();
     match mode {
         AddressingMode::DirectPageDirectPage => {
+            // The source's offset and byte, then the destination's.
             let src_dp = fetch_pc_byte(cpu, bus);
-            let dst_dp = fetch_pc_byte(cpu, bus);
             let src_val = bus.read((dp_base | src_dp as u16) as u32);
+            let dst_dp = fetch_pc_byte(cpu, bus);
             let dst_addr = dp_base | dst_dp as u16;
             let dst_val = bus.read(dst_addr as u32);
             (dst_addr, dst_val, src_val)
@@ -116,6 +121,7 @@ pub(super) fn read_mem_target_operands(
             (dst_addr, dst_val, imm)
         }
         AddressingMode::IxIy => {
+            bus.idle_cycle();
             let src_val = bus.read(y_indirect_addr(cpu) as u32);
             let dst_addr = x_indirect_addr(cpu);
             let dst_val = bus.read(dst_addr as u32);
