@@ -290,6 +290,48 @@ fn the_hash_parts_are_a_json_object_of_hex_in_their_order() {
     assert_eq!(crate::machine::state_hash_parts_json(&[]), "{}");
 }
 
+// ---- the game's output
+
+#[wasm_bindgen_test]
+fn the_game_s_output_is_plain_objects_taken_once() {
+    use retro_core::debug::ClockReading;
+    let mut emu = plain();
+    assert!(emu.has_game_output());
+    assert!(!emu.game_output_pending());
+    assert_eq!(shape(&emu.take_game_output()), "[]");
+
+    let output = emu.core.game_output.as_mut().expect("a channel");
+    for &byte in &[b'H', 0xE9, 0x0A] {
+        output.write_char(byte);
+    }
+    output.end_line(3);
+    output.halt(3);
+    let at = |cpu_cycles: u64| ClockReading {
+        master_clocks: cpu_cycles * 7,
+        cpu_cycles,
+    };
+    output.start_timer(4, at(10));
+    output.stop_timer(4, at(46));
+    assert!(emu.game_output_pending());
+    assert_eq!(
+        shape(&emu.take_game_output()),
+        "[{frame: 3, kind: \"text\", text: \"H\u{e9}\\n\"}, {frame: 3, kind: \"halt\"}, \
+         {frame: 4, kind: \"timer-start\"}, {cpuCycles: 36, frame: 4, kind: \"timer-stop\", \
+         masterClocks: 252}]"
+    );
+    assert!(!emu.game_output_pending(), "a take forgets what it took");
+    assert_eq!(shape(&emu.take_game_output()), "[]");
+}
+
+#[wasm_bindgen_test]
+fn a_console_with_no_channel_reports_none_and_writes_nothing() {
+    let mut emu = plain();
+    emu.core.game_output = None;
+    assert!(!emu.has_game_output());
+    assert!(!emu.game_output_pending());
+    assert_eq!(shape(&emu.take_game_output()), "[]");
+}
+
 // ---- the picture
 
 #[wasm_bindgen_test]

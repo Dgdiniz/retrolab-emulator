@@ -467,6 +467,9 @@ pub(crate) struct FakeMachine {
     video: FakeVideo,
     sound: [FakeSound; 2],
     debugger: DebuggerState<1, ()>,
+    /// What the game wrote through the fake's channel for its output;
+    /// `None` makes it a console with no channel.
+    pub(crate) game_output: Option<retro_core::debug::GameOutput>,
 }
 
 impl FakeMachine {
@@ -552,6 +555,7 @@ impl FakeMachine {
                     muted: vec![false; 2],
                 },
             ],
+            game_output: Some(retro_core::debug::GameOutput::new()),
         }
     }
 
@@ -742,6 +746,12 @@ impl EmulatorCore for FakeMachine {
             Vec::new(),
             self.debugger.breakpoints_mut(),
         ))
+    }
+    fn game_output(&self) -> Option<&retro_core::debug::GameOutput> {
+        self.game_output.as_ref()
+    }
+    fn game_output_mut(&mut self) -> Option<&mut retro_core::debug::GameOutput> {
+        self.game_output.as_mut()
     }
     fn write_memory_debug(&mut self, addr: u32, data: &[u8]) {
         for (i, byte) in data.iter().enumerate() {

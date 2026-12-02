@@ -370,3 +370,12 @@ fn the_spc700_s_trace_is_cpu_1_s() {
     emu.set_cpu_tracing_enabled(1, false);
     assert!(!emu.is_cpu_tracing_enabled(1));
 }
+
+#[wasm_bindgen_test]
+fn the_snes_has_no_game_output() {
+    let mut emu = running();
+    assert!(!emu.has_game_output());
+    assert!(!EmulatorCore::has_game_output(&emu.snes));
+    assert!(!emu.game_output_pending());
+    assert_eq!(shape(&emu.take_game_output()), "[]");
+}

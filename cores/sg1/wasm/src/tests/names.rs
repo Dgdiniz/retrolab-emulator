@@ -372,3 +372,30 @@ fn the_z80_s_trace_is_cpu_1_s() {
     emu.set_cpu_tracing_enabled(1, false);
     assert!(!emu.is_cpu_tracing_enabled(1));
 }
+
+#[wasm_bindgen_test]
+fn the_game_s_output_is_what_it_writes_to_registers_29_to_31() {
+    use retro_core::cpu::Addressable;
+    let mut emu = running();
+    assert!(emu.has_game_output());
+    assert!(EmulatorCore::has_game_output(&emu.genesis));
+    assert!(!emu.game_output_pending());
+    // The line `HI` (register 30), then a request to stop (register 29),
+    // written between frames.
+    for word in [0x9E48, 0x9E49, 0x9E00, 0x9D00] {
+        emu.genesis.bus_mut().write_word(0xC0_0004, word);
+    }
+    assert_eq!(
+        emu.game_output_pending(),
+        EmulatorCore::game_output_pending(&emu.genesis)
+    );
+    let frame = EmulatorCore::frame_count(&emu.genesis);
+    assert_eq!(
+        shape(&emu.take_game_output()),
+        format!(
+            "[{{frame: {frame}, kind: \"text\", text: \"HI\"}}, {{frame: {frame}, kind: \
+             \"halt\"}}]"
+        )
+    );
+    assert!(!EmulatorCore::game_output_pending(&emu.genesis));
+}

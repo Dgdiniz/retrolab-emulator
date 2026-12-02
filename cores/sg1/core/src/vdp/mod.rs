@@ -5,6 +5,7 @@
 mod colour;
 pub mod debug;
 pub mod dma;
+mod game_output;
 mod map_image;
 mod picture;
 pub mod planes;
@@ -420,6 +421,17 @@ pub struct Vdp {
     /// before each port write ([`Vdp::note_port_origin`]) and read only
     /// while the writes are recorded. Not part of the savestate.
     port_origin: u32,
+
+    /// The 68000's cycle count where the instruction writing a port began,
+    /// set by the bus before each port write ([`Vdp::note_port_cycle`]) and
+    /// read by the timer of the game's output alone. Not part of the
+    /// savestate.
+    port_cycle: u64,
+
+    /// What the game writes to registers 29 to 31, which the VDP does not
+    /// have, for the host (`game_output.rs`): in no savestate and no state
+    /// hash, forgotten by a reset and a load.
+    game_output: retro_core::debug::GameOutput,
 }
 
 /// What a DMA moves, which sets how much of it one scanline carries
@@ -673,6 +685,8 @@ impl Vdp {
             frame_being_drawn: 0,
             recording: None,
             port_origin: 0,
+            port_cycle: 0,
+            game_output: retro_core::debug::GameOutput::new(),
         };
 
         // Initialize with default register values
@@ -728,9 +742,11 @@ impl Vdp {
         self.pending_cpu_wait_cycles = 0;
         self.odd_frame = false;
         self.field_drawn = 0;
-        // What was recorded described the machine before the reset; what is
-        // armed stays armed.
+        // What was recorded described the machine before the reset, and so
+        // did what the game wrote for its developer; what is armed stays
+        // armed.
         self.clear_recorded_frames();
+        self.game_output.clear();
 
         // Render backdrop color
         self.render_backdrop();

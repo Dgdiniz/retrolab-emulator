@@ -1,11 +1,13 @@
 //! Unit tests of the VDP: construction and reset, the picture's size, a
 //! picture drawn again, and the debugger's readers. The tests of the ports,
-//! the renderer, the DMA, the interrupts, interlace mode 2 and the VDP's
-//! copy of the sprite table are in the files beside this one.
+//! the renderer, the DMA, the interrupts, interlace mode 2, the VDP's copy
+//! of the sprite table and registers 29 to 31, which the chip does not
+//! have, are in the files beside this one.
 
 use super::*;
 
 mod dma;
+mod game_output;
 mod interlace;
 mod interrupts;
 mod ports;

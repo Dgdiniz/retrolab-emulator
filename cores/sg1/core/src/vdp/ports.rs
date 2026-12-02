@@ -637,6 +637,12 @@ impl Vdp {
 
     /// Write to a VDP register.
     pub(super) fn write_register(&mut self, reg_num: usize, value: u8) {
+        // Registers 29 to 31 hold nothing the VDP reads: what a game writes
+        // there for its developer is the host's, in either mode.
+        if reg_num >= super::game_output::FIRST_OUTPUT_REGISTER {
+            self.write_output_register(reg_num, value);
+            return;
+        }
         // VDP registers 11-23 cannot be updated while in Mode 4 (the M5 bit,
         // register 1 bit 2, is clear). Real games depend on this: Captain
         // Planet and Bass Master Classic write high register indices in Mode 4

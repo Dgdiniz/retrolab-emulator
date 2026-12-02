@@ -28,6 +28,7 @@ mod golden_saves;
 pub use golden_saves::{golden_saves, GoldenSaves, SavesReport};
 
 use crate::capture::{CaptureCore, CaptureRecording};
+use crate::debug::GameOutputTake;
 use crate::frame::DebugMachine;
 use crate::golden::GoldenConsole;
 use crate::savestate::{
@@ -66,6 +67,11 @@ pub struct MachineUnderTest<E> {
     /// An execute breakpoint on the main CPU the program reaches many
     /// times a frame.
     pub mid_frame_stop: Breakpoint,
+    /// A program that writes the game's output through the console's
+    /// channel in every frame (a line of text, the timer started and
+    /// stopped, a request to stop), in a cartridge of its own; `None` for a
+    /// console whose games have no such channel.
+    pub game_output_rom: Option<fn() -> Vec<u8>>,
 }
 
 /// Write one test per check of the machine conformance suite in a core's
@@ -102,6 +108,7 @@ macro_rules! emulator_conformance_tests {
             the_button_layout_names_the_pads_bits,
             audio_debuggers_answer_their_count,
             the_rom_image_is_the_cartridge_s,
+            the_game_s_output_is_the_host_s,
         );
     };
     (@each $machine:expr; $($check:ident),+ $(,)?) => {
@@ -982,4 +989,139 @@ pub fn audio_debuggers_answer_their_count<E: EmulatorCore>(m: &MachineUnderTest<
         assert!(emu.audio_debugger(chip).is_some(), "chip {chip}");
     }
     assert!(emu.audio_debugger(count).is_none(), "past the count");
+}
+
+/// What the game writes through the console's output channel is the
+/// host's, never the machine's. Each entry names the frame it was written
+/// in. A machine that takes its entries after every frame and one that
+/// leaves them waiting hash the same every frame, save the same bytes and
+/// hold the same entries. A headless frame records none. The reset button,
+/// a power cycle, a ROM's load and a state's load each forget what waits,
+/// and a state carries none of it. A console with no channel reports none
+/// and records nothing.
+pub fn the_game_s_output_is_the_host_s<E: EmulatorCore + DebugMachine>(m: &MachineUnderTest<E>) {
+    let Some(writer) = m.game_output_rom else {
+        let mut emu = (m.build)();
+        run(m, &mut emu, 0, 60);
+        assert!(
+            !emu.has_game_output(),
+            "a channel with no program writing it"
+        );
+        assert!(!emu.game_output_pending(), "output with no channel");
+        assert_eq!(emu.take_game_output(), GameOutputTake::default());
+        return;
+    };
+    let build = || {
+        let mut emu = (m.build)();
+        emu.load_rom(&writer()).expect("the writing program loads");
+        emu
+    };
+
+    // Taken after every frame, or left waiting: the same machine, the same
+    // entries.
+    let mut taking = build();
+    let mut waiting = build();
+    assert!(taking.has_game_output(), "the console reports its channel");
+    let mut taken = Vec::new();
+    for frame in 0..60 {
+        run(m, &mut taking, frame, 1);
+        run(m, &mut waiting, frame, 1);
+        let take = taking.take_game_output();
+        assert!(
+            !take.entries.is_empty(),
+            "frame {frame}: the program writes every frame"
+        );
+        assert_eq!(take.dropped, 0, "frame {frame}: nothing dropped");
+        assert!(
+            take.entries
+                .iter()
+                .all(|entry| entry.frame == taking.frame_count()),
+            "frame {frame}: each entry names the frame it was written in: {:?}",
+            take.entries
+        );
+        assert!(!taking.game_output_pending(), "a take leaves nothing");
+        assert!(waiting.game_output_pending(), "the entries wait");
+        assert_eq!(
+            taking.state_hash(),
+            waiting.state_hash(),
+            "frame {frame}: the entries waiting moved the state"
+        );
+        taken.extend(take.entries);
+    }
+    assert!(
+        taking.save_state() == waiting.save_state(),
+        "the entries waiting are in the savestate"
+    );
+    assert_eq!(
+        waiting.take_game_output().entries,
+        taken,
+        "the same entries, taken at once"
+    );
+
+    // A headless frame records none; the next presented frame does.
+    let mut presented = build();
+    let mut headless = build();
+    run(m, &mut presented, 0, 30);
+    run(m, &mut headless, 0, 30);
+    presented.take_game_output();
+    headless.take_game_output();
+    for frame in 30..60 {
+        let buttons = (m.input)(frame);
+        presented.set_input(0, InputState { buttons });
+        presented.run_frame();
+        headless.set_input(0, InputState { buttons });
+        headless.run_frame_headless();
+    }
+    assert!(presented.game_output_pending(), "the program wrote");
+    assert!(
+        !headless.game_output_pending(),
+        "a headless frame recorded the game's output"
+    );
+    assert_eq!(presented.state_hash(), headless.state_hash());
+    run(m, &mut headless, 60, 1);
+    let after = headless.take_game_output().entries;
+    assert!(
+        !after.is_empty()
+            && after
+                .iter()
+                .all(|entry| entry.frame == headless.frame_count()),
+        "the frame after the headless ones records: {after:?}"
+    );
+
+    // Each reset and load forgets what waits, and a state carries none.
+    for what in [
+        "the reset button",
+        "a power cycle",
+        "the ROM's load again",
+        "another ROM's load",
+        "a state's load",
+    ] {
+        let mut emu = build();
+        run(m, &mut emu, 0, 10);
+        let state = emu.save_state();
+        run(m, &mut emu, 10, 2);
+        assert!(emu.game_output_pending(), "{what}: the program wrote");
+        match what {
+            "the reset button" => emu.reset(),
+            "a power cycle" => emu.power_cycle(),
+            "the ROM's load again" => emu.load_rom(&writer()).expect("the ROM loads"),
+            "another ROM's load" => emu.load_rom(&(m.rom)()).expect("the ROM loads"),
+            _ => emu
+                .load_state(&state, RomCheck::SameRom)
+                .expect("the save loads"),
+        }
+        assert!(!emu.game_output_pending(), "{what} kept the game's output");
+    }
+    let mut saver = build();
+    run(m, &mut saver, 0, 10);
+    assert!(saver.game_output_pending(), "the program wrote");
+    let state = saver.save_state();
+    let mut loader = build();
+    loader
+        .load_state(&state, RomCheck::SameRom)
+        .expect("the save loads");
+    assert!(
+        !loader.game_output_pending(),
+        "the state carried the game's output"
+    );
 }

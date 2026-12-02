@@ -101,6 +101,10 @@ pub trait Console: Sized + 'static {
     /// A first boot of the console's games that only a reset gets past, as
     /// the help of `--reset-at` gives its example; empty for none.
     const RESET_EXAMPLE: &'static str;
+    /// What the help of `run --game-output` says of the channel a game of
+    /// the console writes its output through: the words it writes there,
+    /// or that the console has none.
+    const GAME_OUTPUT: &'static str;
 
     /// Set the boot flags on a new machine, before its ROM loads.
     /// `manifest` says whether the command stages a cartridge manifest too

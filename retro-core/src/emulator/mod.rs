@@ -2,6 +2,7 @@
 
 use crate::audio::{AudioDebugger, HostAudioRing};
 use crate::cartridge::{CartridgeDebugger, CartridgeInfo};
+use crate::debug::{GameOutput, GameOutputTake};
 use crate::debugger::DebuggerCore;
 use crate::input::GenericInputManager;
 use crate::savestate::{LoadStateError, PayloadUse, RomCheck, RomIdentity, SavestatePayload};
@@ -272,6 +273,45 @@ pub trait EmulatorCore {
     /// The debugger's mode.
     fn execution_mode(&self) -> ExecutionMode {
         self.debugger_ref().get_execution_mode()
+    }
+
+    // ---- the game's output: what it writes for its developer
+
+    /// What the game writes for its developer through a channel of the
+    /// console that holds nothing the console reads, as the machine records
+    /// it ([`GameOutput`]); `None` on a console whose games have no such
+    /// channel. It is the host's view and not the machine's state: no
+    /// savestate and no state hash holds it, the reset button, a power
+    /// cycle, a ROM's load and a state's load forget it, and a headless
+    /// frame records no entry.
+    fn game_output(&self) -> Option<&GameOutput> {
+        None
+    }
+
+    /// The recorder, to take from or to switch; `None` on a console with
+    /// no channel.
+    fn game_output_mut(&mut self) -> Option<&mut GameOutput> {
+        None
+    }
+
+    /// Whether the console has a channel its games write their output
+    /// through.
+    fn has_game_output(&self) -> bool {
+        self.game_output().is_some()
+    }
+
+    /// The entries the game wrote since the last take, oldest first, each
+    /// with the frame it was written in, and the count dropped before them
+    /// ([`GameOutput::take`]); nothing on a console with no channel.
+    fn take_game_output(&mut self) -> GameOutputTake {
+        self.game_output_mut()
+            .map(GameOutput::take)
+            .unwrap_or_default()
+    }
+
+    /// Whether entries of the game's output wait to be taken.
+    fn game_output_pending(&self) -> bool {
+        self.game_output().is_some_and(GameOutput::pending)
     }
 
     // ---- running

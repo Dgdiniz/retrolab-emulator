@@ -680,8 +680,10 @@ impl AddressBus {
                     self.psg.write(value);
                 } else {
                     // Where the value came from, for a capture recording
-                    // who wrote video memory: the last word the 68000 read.
+                    // who wrote video memory: the last word the 68000 read;
+                    // and when, for the timer of the game's output.
                     self.vdp.note_port_origin(self.open_bus_pc.wrapping_sub(2));
+                    self.vdp.note_port_cycle(self.m68k_cycle);
                     self.vdp.write(addr, value);
 
                     // Check if a Memory-to-VRAM DMA was triggered
@@ -1050,8 +1052,10 @@ impl Addressable for AddressBus {
                     self.psg.write((value & 0xFF) as u8);
                 } else {
                     // Where the value came from, for a capture recording
-                    // who wrote video memory: the last word the 68000 read.
+                    // who wrote video memory: the last word the 68000 read;
+                    // and when, for the timer of the game's output.
                     self.vdp.note_port_origin(self.open_bus_pc.wrapping_sub(2));
+                    self.vdp.note_port_cycle(self.m68k_cycle);
                     self.vdp.write_word_port(addr, value);
 
                     // Check if a Memory-to-VRAM DMA was triggered

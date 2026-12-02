@@ -13,6 +13,8 @@
 //! - [`access`]: the bytes an instruction accessed, for the watchpoints.
 //! - [`events`]: the event catalogue, the events a chip raises, the params
 //!   a breakpoint watches.
+//! - [`game_output`]: what a game writes for its developer through a
+//!   channel of its console, recorded for the host.
 //! - [`expr`]: the condition language and a CPU's context for it.
 //! - [`trace`]: the trace ring, a trace entry and its text.
 //! - [`coverage`], [`disasm_window`], [`execution_tier`]: what the
@@ -25,6 +27,7 @@ pub mod disasm_window;
 pub mod events;
 pub mod execution_tier;
 pub mod expr;
+pub mod game_output;
 pub mod state;
 pub mod trace;
 
@@ -37,6 +40,7 @@ pub use events::{
 };
 pub use execution_tier::{select_tier, ExecutionTier, TierSelectorInputs};
 pub use expr::{eval_str, ByteOrder, CpuExprContext, Expr, ExprContext, ExprError};
+pub use game_output::{ClockReading, GameOutput, GameOutputEntry, GameOutputKind, GameOutputTake};
 pub use state::{
     BreakpointChecks, CallStack, ConsoleDebug, CpuDebug, CpuDebugSpec, DebuggerState, HistoryRing,
     CALL_STACK_DEPTH, HISTORY_CAPACITY, MAIN_CPU,

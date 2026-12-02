@@ -856,6 +856,16 @@ impl EmulatorCore for GenesisEmulator {
         Box::new(self.map_plan_debugger())
     }
 
+    /// What the game writes to the VDP's registers 29, 30 and 31, which
+    /// the chip does not have: lines of text, a request to stop, a timer.
+    fn game_output(&self) -> Option<&retro_core::debug::GameOutput> {
+        Some(self.bus.vdp().game_output())
+    }
+
+    fn game_output_mut(&mut self) -> Option<&mut retro_core::debug::GameOutput> {
+        Some(self.bus.vdp_mut().game_output_mut())
+    }
+
     /// A byte at a time through the bus's CPU path: a write to an I/O or
     /// VDP port acts as a CPU write would.
     fn write_memory_debug(&mut self, addr: u32, data: &[u8]) {
@@ -966,15 +976,6 @@ impl EmulatorCore for GenesisEmulator {
         } else {
             VideoRegion::Ntsc
         };
-
-        // Verify checksum (warn if mismatch)
-        if let (Some(header_ck), Some(calc_ck)) = (info.header_checksum, info.calculated_checksum) {
-            if header_ck != calc_ck {
-                eprintln!("WARNING: ROM checksum mismatch!");
-                eprintln!("  Expected: 0x{:04X}", header_ck);
-                eprintln!("  Calculated: 0x{:04X}", calc_ck);
-            }
-        }
 
         // Decide whether to wipe the per-CPU coverage bitmaps. They
         // describe *which addresses are real instruction starts* for

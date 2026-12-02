@@ -136,9 +136,11 @@ impl Vdp {
         self.take_sprite_heads_from_table();
         self.sprite_list_stale = false;
         self.rebuild_cram_rgb();
-        // What was recorded described the machine before the load; what is
-        // armed stays armed.
+        // What was recorded described the machine before the load, and so
+        // did what the game wrote for its developer; what is armed stays
+        // armed.
         self.clear_recorded_frames();
+        self.game_output.clear();
     }
 }
 

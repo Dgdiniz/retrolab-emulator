@@ -118,6 +118,8 @@ fn machine() -> MachineUnderTest<SnesEmulator> {
             cpu_id: Some(0),
             condition: None,
         },
+        // The SNES has no channel for a game's output.
+        game_output_rom: None,
     }
 }
 

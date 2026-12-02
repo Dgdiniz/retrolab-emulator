@@ -263,12 +263,24 @@ pub fn finish_held_frame<M: DebugMachine>(m: &mut M) -> bool {
 /// re-simulation: the play tier, with the debugger disarmed for its
 /// length so a re-simulated frame records, counts and traces nothing (a
 /// rollback would otherwise trace its frames twice); only the main CPU's
-/// coverage, as the play tier records it. The same machine as a presented
-/// frame.
+/// coverage, as the play tier records it. The game's output it writes is
+/// left out too ([`crate::debug::GameOutput::set_presenting`]), so the
+/// host is shown a rollback's frames' output once. The same machine as a
+/// presented frame.
 pub fn run_frame_headless<M: DebugMachine>(m: &mut M) {
     m.set_presenting(false);
+    present_game_output(m, false);
     play_frame(m);
+    present_game_output(m, true);
     m.set_presenting(true);
+}
+
+/// Let the entries of the game's output reach the host, or not, on a
+/// machine that records them.
+fn present_game_output<M: DebugMachine>(m: &mut M, on: bool) {
+    if let Some(output) = m.game_output_mut() {
+        output.set_presenting(on);
+    }
 }
 
 /// Run to the capture boundary on the loop the debugger's state selects

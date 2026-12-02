@@ -1,15 +1,17 @@
 //! [`machine_bindings!`], which writes the machine's methods every binding
 //! crate exports the same way (its information, resets, frames, region,
-//! savestates and battery save), and the functions it calls.
+//! savestates and battery save, and the game's output), and the functions
+//! it calls.
 //!
 //! [`machine_bindings!`]: crate::machine_bindings
 
+use retro_core::debug::{GameOutputEntry, GameOutputKind};
 use retro_core::types::{CpuArchitecture, CpuLocation};
 use retro_core::EmulatorCore;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 
-use crate::js::unsupported_chip_error;
+use crate::js::{plain_object, unsupported_chip_error};
 
 /// The constructor's refusal of a system name its console does not answer
 /// to: `"Unknown system: '{system}'. Supported: {aliases}"`, the aliases
@@ -107,6 +109,39 @@ pub fn cpus<E: EmulatorCore>(core: &E) -> Vec<CpuDescription> {
         .collect()
 }
 
+/// The game's output as `takeGameOutput` hands it: an array of plain
+/// objects `{ frame, kind }`, `kind` one of `"text"`, `"halt"`,
+/// `"timer-start"` and `"timer-stop"`; a text entry adds `text`, its bytes
+/// read as Latin-1 (byte `n` the character U+00`n`, so that no byte is
+/// lost), and a timer's stop `cpuCycles` (the main CPU's cycles since the
+/// timer started) and `masterClocks`. A key an entry has no value for is
+/// left out.
+pub fn game_output_array(entries: &[GameOutputEntry]) -> JsValue {
+    let array = js_sys::Array::new();
+    for entry in entries {
+        let mut fields = vec![
+            ("frame", JsValue::from_f64(entry.frame as f64)),
+            ("kind", JsValue::from_str(entry.kind.name())),
+        ];
+        match &entry.kind {
+            GameOutputKind::Text(_) => {
+                let text = entry.text().unwrap_or_default();
+                fields.push(("text", JsValue::from_str(&text)));
+            }
+            GameOutputKind::TimerStop {
+                cpu_cycles,
+                master_clocks,
+            } => {
+                fields.push(("cpuCycles", JsValue::from_f64(*cpu_cycles as f64)));
+                fields.push(("masterClocks", JsValue::from_f64(*master_clocks as f64)));
+            }
+            GameOutputKind::Halt | GameOutputKind::TimerStart => {}
+        }
+        array.push(&plain_object(&fields));
+    }
+    array.into()
+}
+
 /// `false`, or the value given: what an optional `true`/`false` argument of
 /// a binding macro reads as when it is left out.
 #[doc(hidden)]
@@ -137,7 +172,11 @@ macro_rules! __flag_or_false {
 ///   of another ROM refused as an `Error` named `SaveStateOtherRom`);
 /// - `getSaveRam()` and `setSaveRam(data)`, the battery save;
 /// - `setShowOverscan(show)` and `isShowOverscanEnabled()`;
-/// - `getCpus()`, the machine's CPUs ([`cpus`](crate::machine::cpus)).
+/// - `getCpus()`, the machine's CPUs ([`cpus`](crate::machine::cpus));
+/// - the game's output, what it writes for its developer through a channel
+///   of its console: `hasGameOutput()`, `takeGameOutput()`
+///   ([`game_output_array`](crate::machine::game_output_array)) and
+///   `gameOutputPending()`.
 ///
 /// `after_frame = m` names a method of `$emulator` run after each call that
 /// can change the picture (`reset`, `hardReset`, `powerOnReset`,
@@ -414,6 +453,46 @@ macro_rules! machine_bindings {
             #[wasm_bindgen(js_name = getCpus)]
             pub fn get_cpus(&self) -> $crate::__private::wasm_bindgen::JsValue {
                 $crate::js::to_js(&$crate::machine::cpus(&self.$core))
+            }
+
+            /// Whether the console has a channel through which a game
+            /// writes its output for its developer: lines of text, a
+            /// request to stop, a timer. `false` on a console with none,
+            /// whose `takeGameOutput()` is always empty.
+            #[wasm_bindgen(js_name = hasGameOutput)]
+            pub fn has_game_output(&self) -> bool {
+                $crate::__private::retro_core::EmulatorCore::has_game_output(&self.$core)
+            }
+
+            /// What the game wrote for its developer through the console's
+            /// channel since the last call, oldest first, and
+            /// forgotten: `GameOutputEntry[]`, each `{ frame, kind, text?,
+            /// cpuCycles?, masterClocks? }`. `frame` is the frame it was
+            /// written in (`getFrameNumber()` once that frame ends); `kind`
+            /// is `"text"` (with `text`, its bytes read as Latin-1),
+            /// `"halt"` (the game asked its debugger to stop: a host
+            /// pauses where that frame ends), `"timer-start"` or
+            /// `"timer-stop"` (with `cpuCycles`, the main CPU's cycles since
+            /// the timer started, and `masterClocks`). Past 1,024 entries
+            /// waiting the oldest are dropped. Empty on a console with no
+            /// channel. None of it is machine state: a savestate holds
+            /// none, a reset or a load forgets it, and a headless frame
+            /// records none.
+            #[wasm_bindgen(js_name = takeGameOutput)]
+            pub fn take_game_output(&mut self) -> $crate::__private::wasm_bindgen::JsValue {
+                $crate::machine::game_output_array(
+                    &$crate::__private::retro_core::EmulatorCore::take_game_output(
+                        &mut self.$core,
+                    )
+                    .entries,
+                )
+            }
+
+            /// Whether entries of the game's output wait for
+            /// `takeGameOutput`.
+            #[wasm_bindgen(js_name = gameOutputPending)]
+            pub fn game_output_pending(&self) -> bool {
+                $crate::__private::retro_core::EmulatorCore::game_output_pending(&self.$core)
             }
         }
     };

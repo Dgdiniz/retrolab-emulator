@@ -226,6 +226,10 @@ impl Console for Genesis {
         pads: `--six-button`, or a ROM whose header asks for them";
     const PRESS_EXAMPLE: &'static str = "";
     const RESET_EXAMPLE: &'static str = "";
+    const GAME_OUTPUT: &'static str = "A Mega Drive game writes it as register writes to the \
+        VDP's control port for registers 29, 30 and 31, which the chip does not have: `$9Exx` a \
+        character of a line and `$9E00` its end, any write to register 29 a request to stop, \
+        `$9F80` and `$9F40` the timer's start and stop";
 
     /// `--fm-dac` chooses the YM2612's DAC, which a ROM's load keeps.
     fn stage(emu: &mut GenesisEmulator, _: &[u8], boot: &GenesisBoot, _: bool) -> Result<()> {
@@ -251,7 +255,8 @@ impl Console for Genesis {
     }
 
     /// The file's path and size, then the header's title, region, checksum
-    /// and mapper.
+    /// (with Sega's sum of the ROM's words from `$200` beside it, which a
+    /// header following Sega's rule holds) and mapper.
     fn write_rom_header(
         emu: &GenesisEmulator,
         rom: &[u8],
@@ -265,7 +270,14 @@ impl Console for Genesis {
             writeln!(out, "ROM Information:")?;
             writeln!(out, "  Title: {}", info.title.trim())?;
             writeln!(out, "  Region: {}", info.region)?;
-            writeln!(out, "  Checksum: 0x{:04X}", info.checksum)?;
+            match emu.cartridge_info().and_then(|c| c.calculated_checksum) {
+                Some(sum) => writeln!(
+                    out,
+                    "  Checksum: 0x{:04X} (Sega's sum of the words from $200: 0x{sum:04X})",
+                    info.checksum
+                )?,
+                None => writeln!(out, "  Checksum: 0x{:04X}", info.checksum)?,
+            }
             if let Some(mapper) = &info.mapper {
                 writeln!(out, "  Mapper: {mapper}")?;
             }
@@ -539,6 +551,46 @@ mod tests {
         assert!(help_of("screenshot", "overscan").starts_with("Changes nothing on the Mega Drive"));
         assert!(help_of("audio-dump", "press_at")
             .ends_with("so a capture without input records the boot jingle at best"));
+    }
+
+    #[test]
+    fn the_game_output_s_help_names_the_words_the_core_reads() {
+        assert!(GenesisEmulator::new().has_game_output());
+        let help = help_of("run", "game_output");
+        for words in [
+            "registers 29, 30 and 31",
+            "`$9Exx` a character of a line and `$9E00` its end",
+            "any write to register 29 a request to stop",
+            "`$9F80` and `$9F40` the timer's start and stop",
+            "(the 68000's cycles since the timer started)",
+        ] {
+            assert!(help.contains(words), "{words}: {help}");
+        }
+    }
+
+    /// `info` gives the header's checksum and Sega's sum of the words from
+    /// `$200` side by side, whether they agree or not.
+    #[test]
+    fn the_header_report_gives_the_checksum_and_sega_s_sum_beside_it() {
+        let report = |header: u16| {
+            let mut rom = vec![0u8; 0x400];
+            rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+            rom[0x18E..0x190].copy_from_slice(&header.to_be_bytes());
+            rom[0x200..0x206].copy_from_slice(&[0x12, 0x34, 0xF0, 0x00, 0x01, 0x01]);
+            let mut emu = GenesisEmulator::new();
+            emu.load_rom(&rom).unwrap();
+            let mut out = Vec::new();
+            Genesis::write_rom_header(&emu, &rom, Path::new("game.bin"), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        // 0x1234 + 0xF000 + 0x0101, the carry out of 16 bits dropped.
+        let sum = "Sega's sum of the words from $200: 0x0335";
+        assert!(
+            report(0x0335).contains(&format!("\n  Checksum: 0x0335 ({sum})\n")),
+            "{}",
+            report(0x0335)
+        );
+        assert!(report(0xF649).contains(&format!("\n  Checksum: 0xF649 ({sum})\n")));
     }
 
     #[test]

@@ -205,6 +205,7 @@ impl Console for Snes {
     const PRESS_EXAMPLE: &'static str = "a Mode 5 menu";
     const RESET_EXAMPLE: &'static str = "the SPC7110 A/B self-test (press A -> reset -> press B \
         -> reset -> the game boots)";
+    const GAME_OUTPUT: &'static str = "The SNES has none: nothing is printed";
 
     /// The DSP-1's emulation and firmware, then the forced mapping, which a
     /// manifest the command stages would replace.
@@ -460,6 +461,12 @@ mod tests {
         let sub = cmd.find_subcommand(command).expect(command);
         let arg = sub.get_arguments().find(|a| a.get_id() == id).expect(id);
         arg.get_help().map(|h| h.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_game_output_s_help_says_the_snes_has_no_channel() {
+        assert!(!SnesEmulator::new().has_game_output());
+        assert!(help_of("run", "game_output").ends_with("The SNES has none: nothing is printed"));
     }
 
     #[test]

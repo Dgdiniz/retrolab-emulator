@@ -89,6 +89,48 @@ fn a_fill_in_flight_and_a_busy_ym2612(emu: &mut GenesisEmulator) {
     assert!(ym.get_status() & 0x80 != 0, "the YM2612 is busy");
 }
 
+/// ```text
+/// 0x400: MOVE.W #$8144, $00C00004   ; the display on, so the vertical
+///                                   ; blanking flag comes and goes
+/// 0x408: MOVE.W #$9F80, $00C00004   ; register 31: the timer started
+///        MOVE.W #$9E41, $00C00004   ; register 30: a line, 'A'
+///        MOVE.W #$9E00, $00C00004   ; its end
+///        MOVE.W #$9F40, $00C00004   ; register 31: the timer stopped
+///        MOVE.W #$9D00, $00C00004   ; register 29: a request to stop
+/// 0x430: BTST   #3, $00C00005       ; wait for the vertical blanking
+///        BEQ.s  0x430
+/// 0x43A: BTST   #3, $00C00005       ; then for its end
+///        BNE.s  0x43A
+///        BRA.w  0x408
+/// ```
+///
+/// A program that writes its output once at the start of every frame's
+/// picture: the timer's start, the line `A`, the timer's stop and a request
+/// to stop, as register writes to registers 31, 30 and 29, which the VDP
+/// does not have.
+fn output_writer() -> Vec<u8> {
+    MiniCartridgeBuilder::new()
+        .with_size(0x80000)
+        .with_title("OUTPUT WRITER")
+        .with_instructions(
+            0x400,
+            &[
+                0x33FC, 0x8144, 0x00C0, 0x0004, // MOVE.W #$8144, $C00004
+                0x33FC, 0x9F80, 0x00C0, 0x0004, // MOVE.W #$9F80, $C00004
+                0x33FC, 0x9E41, 0x00C0, 0x0004, // MOVE.W #$9E41, $C00004
+                0x33FC, 0x9E00, 0x00C0, 0x0004, // MOVE.W #$9E00, $C00004
+                0x33FC, 0x9F40, 0x00C0, 0x0004, // MOVE.W #$9F40, $C00004
+                0x33FC, 0x9D00, 0x00C0, 0x0004, // MOVE.W #$9D00, $C00004
+                0x0839, 0x0003, 0x00C0, 0x0005, // BTST #3, $C00005
+                0x67F6, // BEQ.s 0x430
+                0x0839, 0x0003, 0x00C0, 0x0005, // BTST #3, $C00005
+                0x66F6, // BNE.s 0x43A
+                0x6000, 0xFFC2, // BRA.w 0x408
+            ],
+        )
+        .build()
+}
+
 fn machine() -> MachineUnderTest<GenesisEmulator> {
     MachineUnderTest {
         build,
@@ -105,6 +147,7 @@ fn machine() -> MachineUnderTest<GenesisEmulator> {
             cpu_id: Some(0),
             condition: None,
         },
+        game_output_rom: Some(output_writer),
     }
 }
 

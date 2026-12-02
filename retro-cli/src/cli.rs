@@ -170,6 +170,18 @@ pub fn command<C: Console>() -> clap::Command {
                     C::PC_EXAMPLE
                 ))
             })
+            .mut_arg("game_output", |a| {
+                a.help(format!(
+                    "Print what the game writes for its developer through a channel of the \
+                     console as the run goes, one line an entry with the frame it was \
+                     written in: `frame N: TEXT` (a control character written as `\\n`, `\\r`, \
+                     `\\t` or `\\xNN`, a backslash as `\\\\`), `frame N: halt`, `frame N: timer \
+                     started`, `frame N: timer C cycles` (the {}'s cycles since the timer \
+                     started). A halt stops the run where the frame it was written in ends. {}",
+                    main.label,
+                    C::GAME_OUTPUT
+                ))
+            })
         })
         .mut_subcommand("disasm", |s| {
             s.mut_arg("cpu", |a| {
