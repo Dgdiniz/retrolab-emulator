@@ -65,7 +65,7 @@ fn test_sysinfo() -> SystemInfo {
         display: DisplayInfo {
             width: 256,
             height: 224,
-            aspect_ratio: 8.0 / 7.0,
+            aspect_ratio: 4.0 / 3.0,
             refresh_rate: 60.0,
             pixel_format: PixelFormat::RGBA8888,
             grid: PictureGrid::ONE,

@@ -326,7 +326,11 @@ impl SnesEmulator {
             display: DisplayInfo {
                 width: DEFAULT_FB_WIDTH,
                 height: DEFAULT_FB_HEIGHT,
-                aspect_ratio: 8.0 / 7.0,
+                // The shape a television gave the picture: its 256 by 224
+                // dots filled a 4:3 screen, each dot a little wider than
+                // tall. A host that wants square dots reads the shape of
+                // the framebuffer instead.
+                aspect_ratio: 4.0 / 3.0,
                 refresh_rate: TimingProfile::NTSC.refresh_rate(),
                 pixel_format: PixelFormat::RGBA8888,
                 grid: PictureGrid::ONE,
