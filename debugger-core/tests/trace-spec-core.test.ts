@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveDebugProfile } from '../src/debug-profile-core'
+import { describedDebugProfile, resolveDebugProfile } from '../src/debug-profile-core'
 import {
   takeTrace,
   traceCpuSpecForKind,
@@ -109,5 +109,35 @@ describe('trace-spec-core > takeTrace', () => {
     // is where it was.
     expect(takeTrace(core, z80)).toHaveLength(0)
     expect(Array.from(core.held[0])).toEqual([1])
+  })
+})
+
+describe('trace-spec-core > a CPU its core describes', () => {
+  const cpu = (name: string) => ({
+    name,
+    architecture: 'ARM',
+    addressBits: 32,
+    steppable: true,
+    registers: [],
+  })
+
+  it('names a described kind generically', () => {
+    expect(traceCpuSpecForKind('described', 3)).toEqual({ cpuId: 3, uiLabel: 'CPU', fileLabel: 'cpu' })
+  })
+
+  it('names the CPU at a slot by its description, with a file token of it', () => {
+    const profile = describedDebugProfile('hosted', [cpu('ARM7TDMI'), cpu('Sharp SM83 (GB)')], ['input'])!
+    expect(traceCpuSpecForSlot(profile, 0)).toEqual({ cpuId: 0, uiLabel: 'ARM7TDMI', fileLabel: 'arm7tdmi' })
+    expect(traceCpuSpecForSlot(profile, 1)).toEqual({ cpuId: 1, uiLabel: 'Sharp SM83 (GB)', fileLabel: 'sharp-sm83-gb' })
+  })
+
+  it('falls back to the generic token for a name with no letter or digit', () => {
+    const profile = describedDebugProfile('hosted', [cpu('***')], ['input'])!
+    expect(traceCpuSpecForSlot(profile, 0)).toEqual({ cpuId: 0, uiLabel: '***', fileLabel: 'cpu' })
+  })
+
+  it('names a described CPU with no description by its kind', () => {
+    const profile = { id: 'x', cpus: [{ id: 0, label: 'X', kind: 'described' as const }], infoTabs: [] }
+    expect(traceCpuSpecForSlot(profile, 0)).toEqual({ cpuId: 0, uiLabel: 'CPU', fileLabel: 'cpu' })
   })
 })

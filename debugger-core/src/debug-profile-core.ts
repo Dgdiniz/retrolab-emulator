@@ -18,6 +18,7 @@
  */
 
 import type { CpuKind } from './cpu-flags-core'
+import type { DescribedCpu } from './described-cpu-core'
 
 export interface CpuDescriptor {
   /**
@@ -39,6 +40,11 @@ export interface CpuDescriptor {
    * {@link withCoreSteppable} reads; the profile's value stands until then.
    */
   steppable?: boolean
+  /**
+   * For a CPU of kind `described`, the core's description of it, from which
+   * the registers panel and the flags are built.
+   */
+  description?: DescribedCpu
 }
 
 /**
@@ -277,6 +283,36 @@ export function withCoreSteppable(
  */
 export function resolveDebugProfile(id: string | null | undefined): DebugProfile {
   return (id != null && PROFILES[id]) || GENESIS_PROFILE
+}
+
+/**
+ * The profile of a core that describes its CPUs: one `described` CPU per
+ * description, in the core's order (slot `i` is the core's CPU `i`), and the
+ * info tabs the host offers for it. `null` when the core describes no CPU,
+ * since a profile always has one.
+ */
+export function describedDebugProfile(
+  id: string,
+  cpus: readonly DescribedCpu[],
+  infoTabs: readonly DebugInfoTabId[],
+): DebugProfile | null {
+  if (cpus.length === 0) return null
+  return {
+    id,
+    cpus: cpus.map((cpu, index) => ({
+      id: index,
+      label: cpu.name,
+      kind: 'described' as const,
+      steppable: cpu.steppable,
+      description: cpu,
+    })),
+    infoTabs,
+  }
+}
+
+/** The description of the CPU at a slot, for a CPU its core describes. */
+export function cpuDescriptionForSlot(profile: DebugProfile, index: number): DescribedCpu | undefined {
+  return cpuForSlot(profile, index).description
 }
 
 /** The CPU descriptor for a slot index, or the primary CPU as fallback. */

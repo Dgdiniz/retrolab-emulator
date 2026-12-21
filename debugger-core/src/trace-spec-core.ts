@@ -25,6 +25,10 @@
  *   spc700  (snes1 cpu 1)                    SPC700, spc700
  *   superfx (snes1 cpu 2, a Super FX cartridge) GSU, gsu
  *   hg51b   (snes1 cpu 2, a Cx4 cartridge)   Cx4, cx4
+ *
+ * A CPU its core describes (`described`) is called by the name in its
+ * description, and its file token is that name in lower case, with every
+ * run of other characters made one dash.
  */
 
 import type { CpuKind } from './cpu-flags-core'
@@ -47,6 +51,12 @@ const TRACE_LABELS: Record<CpuKind, Pick<TraceCpuSpec, 'uiLabel' | 'fileLabel'>>
   spc700: { uiLabel: 'SPC700', fileLabel: 'spc700' },
   superfx: { uiLabel: 'GSU', fileLabel: 'gsu' },
   hg51b: { uiLabel: 'Cx4', fileLabel: 'cx4' },
+  described: { uiLabel: 'CPU', fileLabel: 'cpu' },
+}
+
+/** A CPU name as a file token: lower case, other characters as single dashes. */
+function fileToken(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 }
 
 /** The trace spec of CPU `cpuId`, a CPU of kind `kind`. */
@@ -61,6 +71,10 @@ export function traceCpuSpecForKind(kind: CpuKind, cpuId: number): TraceCpuSpec 
  */
 export function traceCpuSpecForSlot(profile: DebugProfile, slot: number): TraceCpuSpec {
   const cpu = cpuForSlot(profile, slot)
+  if (cpu.kind === 'described' && cpu.description) {
+    const name = cpu.description.name
+    return { cpuId: cpu.id, uiLabel: name, fileLabel: fileToken(name) || 'cpu' }
+  }
   return traceCpuSpecForKind(cpu.kind, cpu.id)
 }
 

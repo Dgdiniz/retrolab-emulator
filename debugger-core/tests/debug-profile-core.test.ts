@@ -12,6 +12,8 @@ import {
   isSnesFamilyProfile,
   resolveDebugProfile,
   slotForCpuKind,
+  describedDebugProfile,
+  cpuDescriptionForSlot,
   withCoreSteppable,
   type CoreCpu,
   type DebugInfoTabId,
@@ -344,5 +346,40 @@ describe('debug-profile-core > withCoreSteppable', () => {
     expect(withCoreSteppable(snes, null)).toBe(snes)
     expect(withCoreSteppable(snes, undefined)).toBe(snes)
     expect(withCoreSteppable(snes, [])).toBe(snes)
+  })
+})
+
+describe('debug-profile-core > a core that describes its CPUs', () => {
+  const arm = {
+    name: 'ARM7TDMI',
+    architecture: 'ARM',
+    addressBits: 32,
+    steppable: true,
+    registers: [{ name: 'r0', group: 'general', bits: 32 }],
+  }
+  const coprocessor = { ...arm, name: 'Copro', steppable: false }
+
+  it('builds one described CPU per description, in the core order', () => {
+    const profile = describedDebugProfile('hosted-gba', [arm, coprocessor], ['breakpoints', 'input'])
+    expect(profile).not.toBeNull()
+    expect(profile!.id).toBe('hosted-gba')
+    expect(profile!.infoTabs).toEqual(['breakpoints', 'input'])
+    expect(profile!.cpus).toEqual([
+      { id: 0, label: 'ARM7TDMI', kind: 'described', steppable: true, description: arm },
+      { id: 1, label: 'Copro', kind: 'described', steppable: false, description: coprocessor },
+    ])
+    expect(cpuKindForSlot(profile!, 1)).toBe('described')
+    expect(cpuSteppableForSlot(profile!, 1)).toBe(false)
+  })
+
+  it('has no profile for a core that describes no CPU', () => {
+    expect(describedDebugProfile('none', [], ['input'])).toBeNull()
+  })
+
+  it('gives the description of the CPU at a slot, and none for a CPU with a table', () => {
+    const profile = describedDebugProfile('hosted-gba', [arm], ['input'])!
+    expect(cpuDescriptionForSlot(profile, 0)).toBe(arm)
+    expect(cpuDescriptionForSlot(profile, 7)).toBe(arm)
+    expect(cpuDescriptionForSlot(resolveDebugProfile('genesis'), 0)).toBeUndefined()
   })
 })

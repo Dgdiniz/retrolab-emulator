@@ -7,6 +7,8 @@
  * always agree on interpretation.
  */
 
+import { describedFlags, type DescribedCpu } from './described-cpu-core'
+
 export interface DecodedFlag {
   name: string
   set: boolean
@@ -20,9 +22,11 @@ export interface DecodedFlag {
  * Adding a console is purely additive: append its CPU kind here (e.g.
  * `'mos6502'` for the NES 2A03), add a FLAGS table below + a layout in
  * `registers-core.ts`, and reference it from a new debug profile. No
- * call site needs editing.
+ * call site needs editing. A CPU whose core describes it needs none of
+ * that: its kind is `described`, and its registers and flags come from the
+ * description (`described-cpu-core.ts`).
  */
-export type CpuKind = 'm68k' | 'z80' | 'w65816' | 'spc700' | 'superfx' | 'hg51b'
+export type CpuKind = 'm68k' | 'z80' | 'w65816' | 'spc700' | 'superfx' | 'hg51b' | 'described'
 
 // -- 68000 SR bits -----------------------------------------------------
 // T S . . I2 I1 I0 . . . X N Z V C       (simplified, we expose the UI-visible subset)
@@ -113,10 +117,22 @@ const FLAG_TABLES: Record<CpuKind, Array<{ name: string; mask: number }>> = {
   spc700: SPC700_FLAGS,
   superfx: SUPERFX_FLAGS,
   hg51b: HG51B_FLAGS,
+  // A CPU its core describes has no table here: its flags are the one-bit
+  // fields of the status register in its description.
+  described: [],
 }
 
-export function decodeCpuFlags(kind: CpuKind, rawValue: number): DecodedFlag[] {
+/**
+ * The flags of a CPU of kind `kind` whose status register holds `rawValue`.
+ * A `described` CPU's flags come from `description` (none without one).
+ */
+export function decodeCpuFlags(
+  kind: CpuKind,
+  rawValue: number,
+  description?: DescribedCpu,
+): DecodedFlag[] {
   if (!Number.isFinite(rawValue)) return []
+  if (kind === 'described') return description ? describedFlags(description, rawValue) : []
   const table = FLAG_TABLES[kind]
   return table.map(({ name, mask }) => ({ name, set: (rawValue & mask) !== 0 }))
 }

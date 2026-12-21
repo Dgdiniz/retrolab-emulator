@@ -46,6 +46,9 @@ export default defineConfig({
         'src/trace-spec-core.ts': {
           statements: 100, branches: 100, functions: 100, lines: 100,
         },
+        'src/described-cpu-core.ts': {
+          statements: 100, branches: 100, functions: 100, lines: 100,
+        },
         'src/memory-regions-core.ts': {
           statements: 100, branches: 100, functions: 100, lines: 100,
         },

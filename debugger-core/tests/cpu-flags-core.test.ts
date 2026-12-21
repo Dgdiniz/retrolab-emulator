@@ -202,3 +202,36 @@ describe('lookupRegister', () => {
     expect(lookupRegister([{ name: 'D1', value: 1 }], 'D0')).toBe(0)
   })
 })
+
+describe('decodeCpuFlags (a CPU its core describes)', () => {
+  const described = {
+    name: 'CPU',
+    architecture: 'Test',
+    addressBits: 16,
+    steppable: true,
+    registers: [
+      {
+        name: 'p',
+        group: 'status',
+        bits: 8,
+        status: true,
+        fields: [
+          { name: 'Z', lowBit: 1, bits: 1 },
+          { name: 'C', lowBit: 0, bits: 1 },
+          { name: 'bank', lowBit: 4, bits: 4 },
+        ],
+      },
+    ],
+  }
+
+  it('reads the flags from the description', () => {
+    expect(decodeCpuFlags('described', 0b10, described)).toEqual([
+      { name: 'Z', set: true },
+      { name: 'C', set: false },
+    ])
+  })
+
+  it('has no flags without a description', () => {
+    expect(decodeCpuFlags('described', 0xff)).toEqual([])
+  })
+})

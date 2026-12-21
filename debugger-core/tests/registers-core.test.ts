@@ -290,3 +290,70 @@ describe('registers-core > buildRegistersLayout', () => {
     expect(layout.right).toHaveLength(9)
   })
 })
+
+describe('registers-core > a CPU its core describes', () => {
+  const described = {
+    name: 'CPU',
+    architecture: 'Test',
+    addressBits: 16,
+    steppable: true,
+    registers: [
+      { name: 'a', group: 'general', bits: 8 },
+      { name: 'x', group: 'general', bits: 16 },
+      { name: 'pc', group: 'general', bits: 16, programCounter: true },
+      {
+        name: 'p',
+        group: 'status',
+        bits: 8,
+        status: true,
+        fields: [
+          { name: 'C', lowBit: 0, bits: 1 },
+          { name: 'bank', lowBit: 4, bits: 4 },
+        ],
+      },
+    ],
+  }
+  const input = {
+    registers: [
+      { name: 'a', value: 0x12 },
+      { name: 'x', value: 0x3456n },
+      { name: 'pc', value: 0x8000 },
+      { name: 'p', value: 0xa1 },
+    ],
+    pc: 0x8000,
+  }
+
+  it('builds both columns from the description', () => {
+    const layout = buildRegistersLayout('described', input, described)
+    expect(layout.kind).toBe('described')
+    expect(layout.leftHeader).toBe('Registers')
+    expect(layout.rightHeader).toBe('')
+    expect(layout.left).toEqual([
+      { name: 'a', value: '12' },
+      { name: 'x', value: '3456' },
+      { name: 'pc', value: '8000' },
+    ])
+    expect(layout.right).toEqual([
+      { name: 'p', value: 'A1' },
+      { name: 'p.bank', value: 'A' },
+    ])
+  })
+
+  it('builds each column alone from the description', () => {
+    expect(buildLeftColumn('described', input, described).map((r) => r.name)).toEqual(['a', 'x', 'pc'])
+    expect(buildRightColumn('described', input, described).map((r) => r.name)).toEqual(['p', 'p.bank'])
+  })
+
+  it('shows question marks for a register the state does not carry', () => {
+    expect(buildLeftColumn('described', { registers: [], pc: 0 }, described)[0]).toEqual({ name: 'a', value: '??' })
+    expect(buildLeftColumn('described', { registers: null, pc: 0 }, described)[0]).toEqual({ name: 'a', value: '??' })
+  })
+
+  it('has no rows without a description', () => {
+    expect(buildLeftColumn('described', input)).toEqual([])
+    expect(buildRightColumn('described', input)).toEqual([])
+    const layout = buildRegistersLayout('described', input)
+    expect(layout.left).toEqual([])
+    expect(layout.right).toEqual([])
+  })
+})

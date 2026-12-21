@@ -9,6 +9,12 @@
 
 import { hex } from './format-core'
 import { lookupRegister, type CpuKind } from './cpu-flags-core'
+import {
+  describedColumns,
+  describedRowValue,
+  type DescribedCpu,
+  type DescribedRow,
+} from './described-cpu-core'
 
 export type CpuRegisterLookup = Parameters<typeof lookupRegister>[0]
 
@@ -115,6 +121,14 @@ const COLUMN_SPECS: Record<CpuKind, ColumnSpec> = {
       ['R12', 6], ['R13', 6], ['R14', 6], ['R15', 6], ['P', 4],
     ],
   },
+  // A CPU its core describes has no layout here: its rows come from the
+  // description (`described-cpu-core.ts`), and with none it has no rows.
+  described: {
+    leftHeader: 'Registers',
+    rightHeader: '',
+    left: [],
+    right: [],
+  },
 }
 
 function buildColumn(entries: readonly ColumnEntry[], input: BuildColumnsInput): RegisterRow[] {
@@ -124,17 +138,46 @@ function buildColumn(entries: readonly ColumnEntry[], input: BuildColumnsInput):
   }))
 }
 
+/** The raw value of register `name` in the state, or `undefined` when it has none. */
+function rawRegister(registers: CpuRegisterLookup, name: string): number | bigint | undefined {
+  if (!Array.isArray(registers)) return undefined
+  return registers.find((r) => r.name === name)?.value
+}
+
+function buildDescribedRows(rows: readonly DescribedRow[], input: BuildColumnsInput): RegisterRow[] {
+  return rows.map((row) => ({
+    name: row.name,
+    value: describedRowValue(row, rawRegister(input.registers, row.register)),
+  }))
+}
+
 /**
- * Build the left column rows for a given CPU kind.
+ * Build the left column rows for a given CPU kind; a `described` CPU's come
+ * from `description`.
  */
-export function buildLeftColumn(kind: CpuKind, input: BuildColumnsInput): RegisterRow[] {
+export function buildLeftColumn(
+  kind: CpuKind,
+  input: BuildColumnsInput,
+  description?: DescribedCpu,
+): RegisterRow[] {
+  if (kind === 'described' && description) {
+    return buildDescribedRows(describedColumns(description).left, input)
+  }
   return buildColumn(COLUMN_SPECS[kind].left, input)
 }
 
 /**
- * Build the right column rows for a given CPU kind.
+ * Build the right column rows for a given CPU kind; a `described` CPU's come
+ * from `description`.
  */
-export function buildRightColumn(kind: CpuKind, input: BuildColumnsInput): RegisterRow[] {
+export function buildRightColumn(
+  kind: CpuKind,
+  input: BuildColumnsInput,
+  description?: DescribedCpu,
+): RegisterRow[] {
+  if (kind === 'described' && description) {
+    return buildDescribedRows(describedColumns(description).right, input)
+  }
   return buildColumn(COLUMN_SPECS[kind].right, input)
 }
 
@@ -153,7 +196,18 @@ export interface RegistersLayout {
 export function buildRegistersLayout(
   kind: CpuKind,
   input: BuildColumnsInput,
+  description?: DescribedCpu,
 ): RegistersLayout {
+  if (kind === 'described' && description) {
+    const columns = describedColumns(description)
+    return {
+      kind,
+      leftHeader: columns.leftHeader,
+      rightHeader: columns.rightHeader,
+      left: buildDescribedRows(columns.left, input),
+      right: buildDescribedRows(columns.right, input),
+    }
+  }
   const spec = COLUMN_SPECS[kind]
   return {
     kind,
