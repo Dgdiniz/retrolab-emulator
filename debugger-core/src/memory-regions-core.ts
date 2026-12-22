@@ -9,7 +9,9 @@
  * `start_address: 0` because they sit on separate buses reached through
  * I/O ports, and ROM is reached via mapper-dependent banks. Those get
  * dedicated viewers separately; here we keep only what `readMemory` can
- * faithfully show, so no tab ever renders garbage.
+ * faithfully show, so no tab ever renders garbage. A region that does sit
+ * on the bus at address 0, as the GBA's BIOS does, says so with
+ * `on_bus: true`.
  *
  * (Genesis keeps its richer static `REGION_TABS` from `memory-core.ts`;
  * this module is for cores that derive their tabs at runtime.)
@@ -23,6 +25,13 @@ export interface RawMemoryRegion {
   start_address?: unknown
   size?: unknown
   writable?: unknown
+  /**
+   * `true` when the region sits on the focused CPU's bus at `start_address`.
+   * Read only for a region at address 0, which is off the bus unless a core
+   * says otherwise: the SNES reports its PPU and APU memories there, and the
+   * GBA has its BIOS there.
+   */
+  on_bus?: unknown
 }
 
 export interface MemoryTabDescriptor {
@@ -91,8 +100,8 @@ export function sliceMemorySnapshot(
 /**
  * Build memory-panel tabs from a `getMemoryRegions()` payload, keeping
  * only regions addressable on the focused CPU bus (a non-zero
- * `start_address`). Returns `[]` for a missing/empty payload so the caller
- * can fall back to the goto bar.
+ * `start_address`, or 0 with `on_bus: true`). Returns `[]` for a
+ * missing/empty payload so the caller can fall back to the goto bar.
  */
 export function cpuAddressableMemoryTabs(
   regions: readonly RawMemoryRegion[] | null | undefined,
@@ -103,8 +112,9 @@ export function cpuAddressableMemoryTabs(
     const start = Number(r?.start_address)
     const name = typeof r?.name === 'string' && r.name.trim() ? r.name.trim() : `Region ${i}`
     // start_address 0 => not on the CPU bus (PPU/APU memory or a
-    // mapper-banked ROM) => readMemory() at 0 would show WRAM bank 0.
-    if (!Number.isFinite(start) || start <= 0) return
+    // mapper-banked ROM) => readMemory() at 0 would show WRAM bank 0,
+    // unless the core says the region is on the bus there.
+    if (!Number.isFinite(start) || start < 0 || (start === 0 && r?.on_bus !== true)) return
     const size = Number(r?.size)
     tabs.push({
       id: slugify(name, i),

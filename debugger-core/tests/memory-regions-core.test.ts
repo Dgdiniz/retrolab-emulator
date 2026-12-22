@@ -67,6 +67,26 @@ describe('memory-regions-core > cpuAddressableMemoryTabs', () => {
     ])
     expect(tabs.map((t) => t.label)).toEqual(['Good'])
   })
+
+  it('keeps a region at address 0 that its core says is on the bus, as the GBA has its BIOS there', () => {
+    const tabs = cpuAddressableMemoryTabs([
+      { name: 'BIOS', start_address: 0, size: 0x4000, writable: false, on_bus: true },
+      { name: 'EWRAM', start_address: 0x02000000, size: 0x40000, writable: true, on_bus: true },
+    ])
+    expect(tabs).toEqual([
+      { id: 'bios', label: 'BIOS', address: 0, size: 0x4000 },
+      { id: 'ewram', label: 'EWRAM', address: 0x02000000, size: 0x40000 },
+    ])
+  })
+
+  it('keeps a region at address 0 off the bus unless its core says exactly true', () => {
+    const tabs = cpuAddressableMemoryTabs([
+      { name: 'VRAM', start_address: 0, size: 0x10000, on_bus: false },
+      { name: 'OAM', start_address: 0, size: 0x220, on_bus: 'yes' },
+      { name: 'Negative', start_address: -4, size: 4, on_bus: true },
+    ])
+    expect(tabs).toEqual([])
+  })
 })
 
 describe('memory-regions-core > appendConsoleMemoryTabs', () => {
